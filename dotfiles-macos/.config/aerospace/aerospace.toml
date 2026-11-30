@@ -170,6 +170,9 @@ automatically-unhide-macos-hidden-apps = true
     alt-shift-ctrl-g = 'exec-and-forget open -a Messages'
     alt-shift-i = 'exec-and-forget open -a Linear'
 
+    # Start screensaver with Delete key (top right corner)
+    forwardDelete = 'exec-and-forget open -a ScreenSaverEngine'
+
 # 'service' binding mode declaration.
 # See: https://nikitabobko.github.io/AeroSpace/guide#binding-modes
 [mode.service.binding]

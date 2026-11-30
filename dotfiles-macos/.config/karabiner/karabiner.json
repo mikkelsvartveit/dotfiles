@@ -6,44 +6,28 @@
                 "parameters": { "basic.to_if_alone_timeout_milliseconds": 500 },
                 "rules": [
                     {
-                        "description": "Home/PgUp: volume up, End/PgDn: volume down. With Fn: brightness up/down",
+                        "description": "Lofree: PgUp/PgDn: volume up/down. With Fn: brightness up/down",
                         "manipulators": [
                             {
-                                "from": { "key_code": "home", "modifiers": { "mandatory": ["fn"] } },
-                                "to": [{ "consumer_key_code": "display_brightness_increment" }],
-                                "type": "basic"
-                            },
-                            {
+                                "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 1452, "product_id": 591 }] }],
                                 "from": { "key_code": "page_up", "modifiers": { "mandatory": ["fn"] } },
                                 "to": [{ "consumer_key_code": "display_brightness_increment" }],
                                 "type": "basic"
                             },
                             {
-                                "from": { "key_code": "end", "modifiers": { "mandatory": ["fn"] } },
-                                "to": [{ "consumer_key_code": "display_brightness_decrement" }],
-                                "type": "basic"
-                            },
-                            {
+                                "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 1452, "product_id": 591 }] }],
                                 "from": { "key_code": "page_down", "modifiers": { "mandatory": ["fn"] } },
                                 "to": [{ "consumer_key_code": "display_brightness_decrement" }],
                                 "type": "basic"
                             },
                             {
-                                "from": { "key_code": "home" },
-                                "to": [{ "consumer_key_code": "volume_increment" }],
-                                "type": "basic"
-                            },
-                            {
+                                "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 1452, "product_id": 591 }] }],
                                 "from": { "key_code": "page_up" },
                                 "to": [{ "consumer_key_code": "volume_increment" }],
                                 "type": "basic"
                             },
                             {
-                                "from": { "key_code": "end" },
-                                "to": [{ "consumer_key_code": "volume_decrement" }],
-                                "type": "basic"
-                            },
-                            {
+                                "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 1452, "product_id": 591 }] }],
                                 "from": { "key_code": "page_down" },
                                 "to": [{ "consumer_key_code": "volume_decrement" }],
                                 "type": "basic"
@@ -106,58 +90,10 @@
                                 "type": "basic"
                             }
                         ]
-                    },
-                    {
-                        "description": "Print Screen key on Lofree keyboard: Cmd+Shift+3 -> Ctrl+Cmd+Shift+4 (copy selection to clipboard)",
-                        "manipulators": [
-                            {
-                                "from": {
-                                    "key_code": "3",
-                                    "modifiers": { "mandatory": ["command", "shift"] }
-                                },
-                                "to": [
-                                    {
-                                        "key_code": "4",
-                                        "modifiers": ["left_control", "left_command", "left_shift"]
-                                    }
-                                ],
-                                "type": "basic"
-                            }
-                        ]
                     }
                 ]
             },
             "devices": [
-                {
-                    "identifiers": {
-                        "is_keyboard": true,
-                        "product_id": 45849,
-                        "vendor_id": 1133
-                    },
-                    "simple_modifications": [
-                        {
-                            "from": { "key_code": "left_command" },
-                            "to": [{ "key_code": "left_option" }]
-                        },
-                        {
-                            "from": { "key_code": "left_option" },
-                            "to": [{ "key_code": "left_command" }]
-                        }
-                    ]
-                },
-                {
-                    "identifiers": {
-                        "is_keyboard": true,
-                        "product_id": 615,
-                        "vendor_id": 76
-                    },
-                    "simple_modifications": [
-                        {
-                            "from": { "consumer_key_code": "eject" },
-                            "to": [{ "consumer_key_code": "al_terminal_lock_or_screensaver" }]
-                        }
-                    ]
-                },
                 {
                     "identifiers": {
                         "is_keyboard": true,
