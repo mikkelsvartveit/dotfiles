@@ -21,6 +21,7 @@
   },
   "theme": "auto",
   "model": "opus",
+  "autoMemoryEnabled": false,
   "advisorModel": "fable",
   "extraKnownMarketplaces": {
     "ponytail": {
