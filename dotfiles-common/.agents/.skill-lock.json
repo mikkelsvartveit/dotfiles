@@ -104,6 +104,28 @@
       "pluginName": "mattpocock-skills",
       "installedAt": "2026-11-03T12:43:54.978Z",
       "updatedAt": "2026-11-03T12:43:54.978Z"
+    },
+    "wait-what": {
+      "source": "mattpocock/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/mattpocock/skills.git",
+      "commit": "adadb05629fd2a12717e1db6b4aa698116b6c3c9",
+      "skillPath": "skills/productivity/wait-what/SKILL.md",
+      "skillFolderHash": "c8b050e6b8c711be1a9008ceacb2126914f0763e",
+      "pluginName": "mattpocock-skills",
+      "installedAt": "2026-11-30T14:37:19.748Z",
+      "updatedAt": "2026-11-30T14:37:19.748Z"
+    },
+    "code-review": {
+      "source": "mattpocock/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/mattpocock/skills.git",
+      "commit": "adadb05629fd2a12717e1db6b4aa698116b6c3c9",
+      "skillPath": "skills/engineering/code-review/SKILL.md",
+      "skillFolderHash": "a8ef561571acbb611de8ff19ba6da75b197c63a8",
+      "pluginName": "mattpocock-skills",
+      "installedAt": "2026-11-30T14:44:01.961Z",
+      "updatedAt": "2026-11-30T14:44:01.961Z"
     }
   },
   "dismissed": {
