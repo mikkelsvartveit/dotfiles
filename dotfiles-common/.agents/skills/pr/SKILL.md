@@ -14,7 +14,26 @@ description: Prepare GitHub pull requests and open prefilled PR forms. Use for /
 
 ## Prepare the content
 
-Inspect repository guidance, the current branch, its base, commits, and the final diff. Use the repository's PR template when present. Write a concise title and body describing the problem, resulting behavior, and validation actually performed. Include the issue reference when available.
+Inspect repository guidance, the current branch, its base, commits, and the final diff. Write a short title and body. Use the repository's PR template when present. Otherwise the visible body has only:
+
+- the issue link when available, such as `Fixes [AKU-1234](url)`;
+- `## Problem`: what was broken and why, in 2–4 sentences, with no customer data or IDs;
+- `## Change`: 2–5 bullets on the resulting behaviour, each naming the method or type that changed. Call out where behaviour deliberately differs from what it replaces.
+
+Keep these visible sections concise. Leave out testing, rollout, file lists and anything a reviewer can read in the diff.
+
+You may add more detail and context in a collapsed toggle at the end of the body, for example evidence, why it happened now, what was deliberately left unchanged, follow-ups and the test plan. This applies with a repository template too: keep the template's sections concise and put the extra detail in the toggle.
+
+```markdown
+<details>
+<summary><b>Agent notes</b></summary>
+
+...
+
+</details>
+```
+
+Rewrite the body whenever the change moves on, rather than appending to it.
 
 Commit and push the intended changes when needed to make the requested PR or form usable, respecting existing authorization and repository conventions. Exclude unrelated changes, avoid force pushes, and use the correct base for dependent branches. Check for an existing open PR before creating a duplicate; if one exists, report it instead of claiming a new form was opened.
 
