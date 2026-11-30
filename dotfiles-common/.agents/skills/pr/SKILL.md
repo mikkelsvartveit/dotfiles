@@ -1,24 +1,26 @@
 ---
 name: pr
-description: Prepare GitHub pull requests and open prefilled PR forms. Use for /pr, requests to open a PR form, or requests to create or submit a pull request.
+description: Create a GitHub pull request for the current branch (draft by default), or open a prefilled PR form.
+argument-hint: "[ready|form]"
+disable-model-invocation: true
 ---
 
 # Pull requests
 
 ## Choose the requested outcome
 
-- `/pr` defaults to opening a prefilled browser form for the current branch.
-- “PR form”, “open a PR form”, and “prefill a PR” mean a browser form that the user reviews and submits. Never submit, publish, or create a draft PR for these requests. The word “form” is deliberate; do not autocorrect it to “for me”.
-- An explicit request to create, submit, or publish a PR authorizes actual creation. Follow that request without adding another confirmation step.
-- If opening the form fails, return a prefilled compare URL. Never fall back to creating a PR.
+- `/pr` creates a draft PR for the current branch.
+- `/pr ready` creates a PR that is ready for review.
+- `/pr form` opens a prefilled browser form that the user reviews and submits. Never create a PR, draft or not, for this request. If opening the form fails, return a prefilled compare URL; never fall back to creating a PR.
+- `/pr` and `/pr ready` authorize actual creation. Do not add another confirmation step.
 
 ## Prepare the content
 
 Inspect repository guidance, the current branch, its base, commits, and the final diff. Write a short title and body. Use the repository's PR template when present. Otherwise the visible body has only:
 
 - the issue link when available, such as `Fixes [AKU-1234](url)`;
-- `## Problem`: what was broken and why, in 2–4 sentences, with no customer data or IDs;
-- `## Change`: 2–5 bullets on the resulting behaviour, each naming the method or type that changed. Call out where behaviour deliberately differs from what it replaces.
+- `### Problem`: what was broken and why, in 2–4 sentences, with no customer data or IDs;
+- `### Change`: 2–5 bullets on the resulting behaviour, each naming the method or type that changed. Call out where behaviour deliberately differs from what it replaces.
 
 Keep these visible sections concise. Leave out testing, rollout, file lists and anything a reviewer can read in the diff.
 
@@ -58,8 +60,8 @@ https://github.com/OWNER/REPO/compare/BASE...HEAD?expand=1&title=ENCODED_TITLE&b
 
 URL-encode the branch names and query values, preserving the compare separator and fork-head syntax when applicable. Use a standard URL encoder rather than manual escaping. Report whether the form opened or only a link was prepared.
 
-## Create a PR when explicitly requested
+## Create a PR
 
-Use `gh pr create` with the same prepared base, head, title, and `--body-file`, without `--web`. Add `--draft` only when requested. Return the resulting PR link.
+Use `gh pr create` with the same prepared base, head, title, and `--body-file`, without `--web`. Add `--draft` for `/pr`; leave it out for `/pr ready`. Return the resulting PR link and say whether it is a draft.
 
 Reference: [GitHub CLI: gh pr create](https://cli.github.com/manual/gh_pr_create).
