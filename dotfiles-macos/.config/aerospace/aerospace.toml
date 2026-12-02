@@ -143,6 +143,9 @@ automatically-unhide-macos-hidden-apps = true
     # Toggle between floating and tiling layout
     alt-t = 'layout floating tiling' 
 
+    # Move all floating windows (from any workspace) to the current workspace and bring them to the front
+    alt-o = '''exec-and-forget ws=$(aerospace list-workspaces --focused); for id in $(aerospace list-windows --all --format '%{window-id} %{window-layout}' | awk '$2 == "floating" {print $1}'); do aerospace move-node-to-workspace --window-id $id "$ws"; aerospace focus --window-id $id; done'''
+
     # Toggle between tiles and accordion 
     alt-g = 'layout tiles accordion'
 
