@@ -441,5 +441,9 @@
   {
     "key": "mod+shift+k",
     "command": "thread.previous"
+  },
+  {
+    "key": "ctrl+c",
+    "command": "thread.stop"
   }
 ]

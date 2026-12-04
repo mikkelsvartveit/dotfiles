@@ -19,6 +19,10 @@
     {
       "provider": "codex",
       "model": "gpt-6.2-sol"
+    },
+    {
+      "provider": "codex",
+      "model": "gpt-6.2-astra"
     }
   ],
   "defaultModelSelection": {
@@ -34,7 +38,6 @@
   "compactIdleThreads": true,
   "idleCompaction": "beforeCacheExpires",
   "autoResumeLimitedThreads": true,
-  "promptSuggestionsEnabled": true,
   "sidebarAutoSettleOnMerge": false,
   "textGenerationModelSelection": {
     "instanceId": "claudeAgent",
