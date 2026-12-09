@@ -6,17 +6,17 @@
                 "parameters": { "basic.to_if_alone_timeout_milliseconds": 500 },
                 "rules": [
                     {
-                        "description": "Lofree: PgUp/PgDn: volume up/down. With Fn: brightness up/down",
+                        "description": "Lofree: PgUp/PgDn: volume up/down. With Shift: brightness up/down",
                         "manipulators": [
                             {
                                 "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 1452, "product_id": 591 }] }],
-                                "from": { "key_code": "page_up", "modifiers": { "mandatory": ["fn"] } },
+                                "from": { "key_code": "page_up", "modifiers": { "mandatory": ["shift"] } },
                                 "to": [{ "consumer_key_code": "display_brightness_increment" }],
                                 "type": "basic"
                             },
                             {
                                 "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 1452, "product_id": 591 }] }],
-                                "from": { "key_code": "page_down", "modifiers": { "mandatory": ["fn"] } },
+                                "from": { "key_code": "page_down", "modifiers": { "mandatory": ["shift"] } },
                                 "to": [{ "consumer_key_code": "display_brightness_decrement" }],
                                 "type": "basic"
                             },
@@ -29,6 +29,35 @@
                             {
                                 "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 1452, "product_id": 591 }] }],
                                 "from": { "key_code": "page_down" },
+                                "to": [{ "consumer_key_code": "volume_decrement" }],
+                                "type": "basic"
+                            }
+                        ]
+                    },
+                    {
+                        "description": "NuPhy: Home/End: volume up/down. With Shift: brightness up/down",
+                        "manipulators": [
+                            {
+                                "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 6645, "product_id": 4160 }, { "vendor_id": 2007, "product_id": 0 }] }],
+                                "from": { "key_code": "home", "modifiers": { "mandatory": ["shift"] } },
+                                "to": [{ "consumer_key_code": "display_brightness_increment" }],
+                                "type": "basic"
+                            },
+                            {
+                                "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 6645, "product_id": 4160 }, { "vendor_id": 2007, "product_id": 0 }] }],
+                                "from": { "key_code": "end", "modifiers": { "mandatory": ["shift"] } },
+                                "to": [{ "consumer_key_code": "display_brightness_decrement" }],
+                                "type": "basic"
+                            },
+                            {
+                                "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 6645, "product_id": 4160 }, { "vendor_id": 2007, "product_id": 0 }] }],
+                                "from": { "key_code": "home" },
+                                "to": [{ "consumer_key_code": "volume_increment" }],
+                                "type": "basic"
+                            },
+                            {
+                                "conditions": [{ "type": "device_if", "identifiers": [{ "vendor_id": 6645, "product_id": 4160 }, { "vendor_id": 2007, "product_id": 0 }] }],
+                                "from": { "key_code": "end" },
                                 "to": [{ "consumer_key_code": "volume_decrement" }],
                                 "type": "basic"
                             }
@@ -98,6 +127,16 @@
                         ]
                     },
                     {
+                        "description": "Print Screen: Ctrl+Cmd+Shift+4 (screenshot area to clipboard)",
+                        "manipulators": [
+                            {
+                                "from": { "key_code": "print_screen" },
+                                "to": [{ "key_code": "4", "modifiers": ["left_control", "left_command", "left_shift"] }],
+                                "type": "basic"
+                            }
+                        ]
+                    },
+                    {
                         "description": "Post Esc if Caps is tapped, Control if held.",
                         "manipulators": [
                             {
@@ -125,6 +164,15 @@
                         "is_pointing_device": true,
                         "product_id": 591,
                         "vendor_id": 1452
+                    },
+                    "ignore": false
+                },
+                {
+                    "identifiers": {
+                        "is_keyboard": true,
+                        "is_pointing_device": true,
+                        "product_id": 0,
+                        "vendor_id": 2007
                     },
                     "ignore": false
                 },
