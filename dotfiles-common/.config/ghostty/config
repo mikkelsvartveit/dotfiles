@@ -7,4 +7,5 @@ shell-integration-features = ssh-env,ssh-terminfo
 cursor-style-blink = false
 macos-titlebar-style = tabs
 keybind = shift+enter=text:\n
+keybind = super+t=unbind
 auto-update-channel = stable
