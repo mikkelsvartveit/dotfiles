@@ -14,7 +14,8 @@
   "plugins": [
     "@mohak34/opencode-notifier@latest",
     "./plugins/secret-guard",
-    "-opencode.provider.vllm"
+    "-opencode.provider.vllm",
+    "opencode-antigravity-acp"
   ],
   "permissions": [
     { "action": "read", "resource": "*.env.template", "effect": "allow" },
