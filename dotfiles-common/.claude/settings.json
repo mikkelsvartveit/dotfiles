@@ -21,6 +21,11 @@
   },
   "theme": "auto",
   "model": "opus",
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "high"
+    }
+  },
   "autoMemoryEnabled": false,
   "extraKnownMarketplaces": {
     "ponytail": {
