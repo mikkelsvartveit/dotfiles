@@ -267,6 +267,11 @@ require("lazy").setup({
 					quit_on_open = true,
 				},
 			},
+			-- Show hidden and gitignored files, hide .DS_Store
+			filters = {
+				git_ignored = false,
+				custom = { "^\\.DS_Store$" },
+			},
 			update_focused_file = {
 				enable = true,
 			},
@@ -306,6 +311,15 @@ require("lazy").setup({
 		config = function()
 			require("telescope").setup({
 				pickers = {
+					-- Include hidden files (except .git/.DS_Store), respect .gitignore,
+					-- plus gitignored .env* files (deduped via awk for tracked .env.example etc.)
+					find_files = {
+						find_command = {
+							"sh",
+							"-c",
+							'{ fd --type f --hidden --exclude .git --exclude .DS_Store; fd --type f --hidden --no-ignore --exclude .git --exclude node_modules --glob ".env*"; } | awk \'!seen[$0]++\'',
+						},
+					},
 					oldfiles = {
 						cwd_only = true,
 					},
@@ -316,6 +330,7 @@ require("lazy").setup({
 							["<esc>"] = require("telescope.actions").close, -- Disable normal mode
 						},
 					},
+					-- Search hidden files (except .git/.DS_Store), respect .gitignore
 					vimgrep_arguments = {
 						"rg",
 						"--color=never",
@@ -325,6 +340,9 @@ require("lazy").setup({
 						"--column",
 						"--smart-case",
 						"--fixed-strings",
+						"--hidden",
+						"--glob=!.git/*",
+						"--glob=!.DS_Store",
 					},
 				},
 			})
