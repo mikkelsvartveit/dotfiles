@@ -1,5 +1,5 @@
 ---
-name: create-pr
+name: pr-create
 description: Create a GitHub pull request for the current branch (draft by default), split into stacked PRs when that makes review easier, or open a prefilled PR form.
 argument-hint: "[ready|form]"
 disable-model-invocation: true
@@ -9,10 +9,10 @@ disable-model-invocation: true
 
 ## Choose the requested outcome
 
-- `/create-pr` creates a draft PR for the current branch.
-- `/create-pr ready` creates a PR that is ready for review.
-- `/create-pr form` opens a prefilled browser form that the user reviews and submits. Never create a PR, draft or not, for this request. If opening the form fails, return a prefilled compare URL; never fall back to creating a PR.
-- `/create-pr` and `/create-pr ready` authorize actual creation. Do not add another confirmation step.
+- `/pr-create` creates a draft PR for the current branch.
+- `/pr-create ready` creates a PR that is ready for review.
+- `/pr-create form` opens a prefilled browser form that the user reviews and submits. Never create a PR, draft or not, for this request. If opening the form fails, return a prefilled compare URL; never fall back to creating a PR.
+- `/pr-create` and `/pr-create ready` authorize actual creation. Do not add another confirmation step.
 
 ## Keep PRs small: stack when it helps
 
@@ -28,8 +28,8 @@ Don't stack when:
 Use the `gh-stack` skill to create and submit the stack. Build the layers from the existing commits, or stage files per layer when commits mix concerns. If the branch is already pushed or has an open PR, propose the split and wait for confirmation before restructuring it. Then apply the rest of this skill to every layer:
 
 - Write a separate title and body for each layer, covering only that layer's diff. `gh stack submit --auto` generates titles, so overwrite them with `gh pr edit`. Put the stack's position (for example `Part 2/3`) and a link to the layer below in the Agent notes toggle.
-- `/create-pr` keeps the PRs as drafts. `/create-pr ready` adds `--open`.
-- `/create-pr form` can't use `gh stack submit`. Push the branches, then open one form per layer from the bottom up, each with the layer below as its base.
+- `/pr-create` keeps the PRs as drafts. `/pr-create ready` adds `--open`.
+- `/pr-create form` can't use `gh stack submit`. Push the branches, then open one form per layer from the bottom up, each with the layer below as its base.
 - If stacked PRs aren't enabled on the repository (`submit` exits 9), create ordinary PRs with `gh pr create`, each based on the layer below.
 
 ## Prepare the content
@@ -80,6 +80,6 @@ URL-encode the branch names and query values, preserving the compare separator a
 
 ## Create a PR
 
-Use `gh pr create` with the same prepared base, head, title, and `--body-file`, without `--web`. Add `--draft` for `/create-pr`; leave it out for `/create-pr ready`. Return the resulting PR link and say whether it is a draft.
+Use `gh pr create` with the same prepared base, head, title, and `--body-file`, without `--web`. Add `--draft` for `/pr-create`; leave it out for `/pr-create ready`. Return the resulting PR link and say whether it is a draft.
 
 Reference: [GitHub CLI: gh pr create](https://cli.github.com/manual/gh_pr_create).
