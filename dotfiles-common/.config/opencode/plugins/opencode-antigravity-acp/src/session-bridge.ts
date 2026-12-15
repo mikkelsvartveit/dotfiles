@@ -758,7 +758,7 @@ export class SessionBridgeManager {
       s = {
         sessionID,
         cwd: this.defaultCwd,
-        mode: "auto",
+        mode: "accept-edits",
         codeModeEnabled: true,
         lastError: null,
         startGeneration: 0,
@@ -975,7 +975,7 @@ export class SessionBridgeManager {
     const s = this.sessions.get(sessionID)
     return {
       sessionID,
-      mode: s?.mode ?? "auto",
+      mode: s?.mode ?? "accept-edits",
       codeModeEnabled: s?.codeModeEnabled ?? true,
       starting: Boolean(s?.startLock),
       acpSessionId: s?.acpSessionId ?? null,
@@ -1848,7 +1848,7 @@ export class SessionBridgeManager {
         : { outcome: "cancelled" }
     }
 
-    if (s.mode === "auto") {
+    if (s.mode === "auto" || s.mode === "accept-edits") {
       return allowOpt
         ? { outcome: "selected", optionId: allowOpt.optionId }
         : { outcome: "cancelled" }
