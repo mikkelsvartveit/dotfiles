@@ -3265,6 +3265,46 @@ describe("Auxiliary session hooks, fallback title, parameterized data: URIs", ()
     })
   })
 
+  test("title: strips OpenCode's title-generation prompt wrapper and <message> tags", async () => {
+    await withPluginHooks(async (regs) => {
+      const scoped = regs.find((r) => r.name === "title" && r.opts?.providerID === ACP_PROVIDER_ID)!
+
+      const wrapped: any = {
+        model: { providerID: ACP_PROVIDER_ID },
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "Here is the first message of the conversation:\n<message>\nFix the login bug\n</message>" }],
+          },
+        ],
+      }
+      await Effect.runPromise(scoped.fn(wrapped))
+      expect(wrapped.result).toBe("Fix the login bug")
+
+      const plainPrefix: any = {
+        model: { providerID: ACP_PROVIDER_ID },
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "Here is the first message of the conversation:\n\nDebug nginx config" }],
+          },
+        ],
+      }
+      await Effect.runPromise(scoped.fn(plainPrefix))
+      expect(plainPrefix.result).toBe("Debug nginx config")
+
+      const splitMsgs: any = {
+        model: { providerID: ACP_PROVIDER_ID },
+        messages: [
+          { role: "user", content: [{ type: "text", text: "Here is the first message of the conversation:" }] },
+          { role: "user", content: [{ type: "text", text: "Refactor cache layer" }] },
+        ],
+      }
+      await Effect.runPromise(scoped.fn(splitMsgs))
+      expect(splitMsgs.result).toBe("Refactor cache layer")
+    })
+  })
+
   test("title: an image- or file-only first user message gets a local 'Attachment' title", async () => {
     await withPluginHooks(async (regs) => {
       const scoped = regs.find((r) => r.name === "title" && r.opts?.providerID === ACP_PROVIDER_ID)!
@@ -3379,6 +3419,28 @@ describe("Auxiliary session hooks, fallback title, parameterized data: URIs", ()
         expect(applied).toEqual([...expected])
         await bridge.disposeAll()
       }
+    })
+
+    test("replaces a locally derived fallback title, unless the user already renamed it", async () => {
+      const { bridge, applied, runTurn, settled } = makeTitleBridge({
+        currentTitle: () => "Fix the login bug",
+        updates: ["Login Bug Investigation"],
+      })
+      bridge.recordFallbackTitle("ses-title-fb", "Fix the login bug")
+      await runTurn("ses-title-fb")
+      await settled("ses-title-fb")
+      expect(applied).toEqual(["Login Bug Investigation"])
+      await bridge.disposeAll()
+
+      const renamed = makeTitleBridge({
+        currentTitle: () => "User Custom Title",
+        updates: ["Login Bug Investigation"],
+      })
+      renamed.bridge.recordFallbackTitle("ses-title-fb2", "Fix the login bug")
+      await renamed.runTurn("ses-title-fb2")
+      await renamed.settled("ses-title-fb2")
+      expect(renamed.applied).toEqual([])
+      await renamed.bridge.disposeAll()
     })
 
     test("a failed title update is retried by the next identical suggestion", async () => {

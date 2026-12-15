@@ -500,6 +500,7 @@ function extractToolContentText(update: AcpSessionUpdate): unknown {
 export class SessionBridgeManager {
   readonly mcpRelay: McpRelayServer
   private sessions = new Map<string, BridgeSession>()
+  private fallbackTitles = new Map<string, string>()
   private catalog: readonly AcpDiscoveredModel[] = FALLBACK_MODELS
   private onStateChanged?: (sessionID: string) => void
   private onCatalogChanged?: () => void
@@ -1088,7 +1089,13 @@ export class SessionBridgeManager {
     return this.getState(sessionID)
   }
 
+  recordFallbackTitle(sessionID: string, title: string): void {
+    if (!sessionID || !title) return
+    this.fallbackTitles.set(sessionID, title)
+  }
+
   async deleteSession(sessionID: string): Promise<void> {
+    this.fallbackTitles.delete(sessionID)
     await this.resetSession(sessionID)
     const s = this.sessions.get(sessionID)
     if (s && !s.activeTurn && !s.startLock) {
@@ -1300,6 +1307,7 @@ export class SessionBridgeManager {
 
   async disposeAll(): Promise<void> {
     this.disposed = true
+    this.fallbackTitles.clear()
     // Let an in-flight spare warm settle, then dispose it so zero orphan procs leak.
     const warmLock = this.warmSpareLock
     if (warmLock) {
@@ -2237,13 +2245,19 @@ export class SessionBridgeManager {
         Effect.runFork(
           Effect.suspend(() => this.ctx.session.get({ sessionID: s.sessionID as any })).pipe(
             Effect.flatMap((info) => {
-              if (!info || typeof info !== "object" || !isDefaultSessionTitle((info as any).title)) {
+              const currentTitle = info && typeof info === "object" ? (info as any).title : undefined
+              const fallbackTitle = this.fallbackTitles.get(s.sessionID)
+              const isReplaceable =
+                isDefaultSessionTitle(currentTitle) ||
+                (fallbackTitle !== undefined && currentTitle === fallbackTitle)
+              if (!info || typeof info !== "object" || !isReplaceable) {
                 return Effect.void
               }
               return this.ctx.session.update({ sessionID: s.sessionID as any, title }).pipe(
                 Effect.tap(() =>
                   Effect.sync(() => {
                     s.lastTitleSent = title
+                    this.fallbackTitles.delete(s.sessionID)
                   }),
                 ),
               )

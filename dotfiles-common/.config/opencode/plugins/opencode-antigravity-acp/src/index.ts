@@ -42,16 +42,31 @@ function buildModelEntries(models: readonly AcpDiscoveredModel[], bridgeGenerati
   }))
 }
 
+const TITLE_PROMPT_PREFIX_RE = /^Here is the first message of the conversation:\s*/i
+const MESSAGE_TAG_RE = /^<message>\s*([\s\S]*?)\s*<\/message>/i
+
+function stripTitlePromptWrapper(text: string): string {
+  let stripped = text.replace(TITLE_PROMPT_PREFIX_RE, "").trim()
+  const closed = stripped.match(MESSAGE_TAG_RE)
+  if (closed) {
+    stripped = closed[1].trim()
+  } else if (/^<message>\b/i.test(stripped)) {
+    stripped = stripped.replace(/^<message>\s*/i, "").trim()
+  }
+  return stripped
+}
+
 function summarizeTitleFromMessages(messages: readonly any[]): string | undefined {
   let hasNonTextUserPart = false
   for (const msg of messages) {
     if (msg?.role !== "user" || !Array.isArray(msg.content)) continue
-    const text = msg.content
+    const rawText = msg.content
       .filter((p: any) => p?.type === "text" && typeof p.text === "string")
       .map((p: any) => p.text)
       .join(" ")
       .replace(/\s+/g, " ")
       .trim()
+    const text = stripTitlePromptWrapper(rawText)
     if (text) return text.length > 60 ? `${text.slice(0, 57)}...` : text
     if (msg.content.some((p: any) => p?.type !== "text")) hasNonTextUserPart = true
   }
@@ -176,7 +191,13 @@ export default Plugin.define({
           Effect.sync(() => {
             if (input.result) return
             const derived = summarizeTitleFromMessages(input.messages as any[])
-            if (derived) input.result = derived
+            if (derived) {
+              input.result = derived
+              const sessionID = (input as any).sessionID
+              if (typeof sessionID === "string" && sessionID) {
+                bridge.recordFallbackTitle(sessionID, derived)
+              }
+            }
           }),
         { providerID: ACP_PROVIDER_ID as any },
       )
