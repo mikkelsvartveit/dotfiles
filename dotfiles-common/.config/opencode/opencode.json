@@ -27,6 +27,37 @@
     }
   ],
   "provider": {
+    "lmstudio": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "LM Studio",
+      "options": {
+        "baseURL": "http://127.0.0.1:1234/v1"
+      },
+      "models": {
+        "thinkingmachines/inkling-2-mini": {
+          "name": "Inkling 2 Mini",
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          }
+        },
+        "qwen/qwen4-35b-a3b": {
+          "name": "Qwen4 35B A3B",
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          }
+        }
+      }
+    },
     "sference": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Sference",
