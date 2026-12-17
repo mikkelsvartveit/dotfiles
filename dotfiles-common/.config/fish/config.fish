@@ -202,6 +202,7 @@ fish_add_path "$HOME/.codeium/windsurf/bin" # Windsurf
 fish_add_path "$HOME/.opencode/bin" # OpenCode
 fish_add_path "/opt/homebrew/opt/libpq/bin" # libpg (Postgres CLI tools)
 fish_add_path "$HOME/.lmstudio/bin" # LM Studio
+fish_add_path "$HOME/.dotnet/tools" # .NET global tools (aspire)
 if [ -f "$HOME/Applications/google-cloud-sdk/path.fish.inc" ]; . "$HOME/Applications/google-cloud-sdk/path.fish.inc"; end # Google Cloud SDK
 
 # Initialize zoxide
