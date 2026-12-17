@@ -10,18 +10,30 @@ Use the conversation and relevant project guidance to identify the team and unde
 
 ## Write the issue
 
-Give it a short, specific title that names the problem or desired outcome.
+Give it a short, specific title that names the bug, problem, or feature request.
 
-Write 2–4 sentences in plain language. Explain what happens today, why it matters and what should happen instead. Keep everything someone needs to understand the scope visible. Skip headings, bold labels and boilerplate. Use a short list only when it makes steps or requirements easier to follow.
+Write 2–4 sentences in plain language. Explain what happens today, why it matters and what should happen instead. Keep everything someone needs to understand the scope visible. Use limited formatting.
 
-Put any useful supporting detail in a single collapsed section at the end. This can include reproduction steps, evidence, code references, implementation ideas or verification notes. Distinguish hypotheses from confirmed facts. Omit the toggle when there's nothing to add. Keep secrets and customer data out of both sections.
+Provide as much detail as you can in a single collapsed section at the end. This can include reproduction steps, evidence, code references, implementation ideas or verification notes. Distinguish hypotheses from confirmed facts. Omit the toggle when there's nothing to add.
 
 ```markdown
 Changing the date range resets the selected filters. People comparing two periods have to reselect the same filters each time. Keep the filters in place until the user clears them.
 
 >>> Agent notes
 
-Reproduced with the region filter on the monthly report. Switching between months clears the region even when both months have matching data.
+Steps to reproduce:
+
+1. Open the monthly report and set the region filter to "Nordics".
+2. Change the date range from November to December.
+3. The region filter resets to "All regions".
+
+Confirmed: this happens even when both months have data for the selected region, so it isn't caused by an empty result.
+
+Likely cause (unverified): `DateRangePicker` in `src/reports/filters.tsx` calls `resetFilters()` in its `onChange` handler. That looks intended for switching between reports, not for changing dates within one.
+
+Possible fix: only reset filters when the report changes, and keep them when the date range changes. If a selected value doesn't exist in the new period, keep the filter and show the empty state.
+
+To verify: repeat the steps above and confirm the region stays selected. Check that switching to another report still clears filters.
 
 >>>
 ```
