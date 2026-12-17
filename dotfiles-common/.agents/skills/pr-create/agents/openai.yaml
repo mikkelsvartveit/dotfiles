@@ -1,5 +1,2 @@
-interface:
-  display_name: "Pull requests"
-  short_description: "Create draft PRs, ready PRs or prefilled PR forms"
 policy:
   allow_implicit_invocation: false
