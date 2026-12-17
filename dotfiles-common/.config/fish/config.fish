@@ -72,6 +72,22 @@ function tn --description "Create a new tmux session"
     tmux new -s $name
 end
 
+function sshp --description "SSH into a host, forwarding the given ports (e.g. sshp mba 5173 3000)"
+    if test (count $argv) -lt 1
+        echo "usage: sshp <host> [port ...]" >&2
+        return 1
+    end
+    set -l forwards
+    for port in $argv[2..]
+        if not string match -qr '^[0-9]+$' -- $port
+            echo "sshp: invalid port '$port'" >&2
+            return 1
+        end
+        set -a forwards -L $port:localhost:$port
+    end
+    ssh $forwards $argv[1]
+end
+
 # Open a file with macOS Quick Look
 function ql
     qlmanage -p $argv >/dev/null &
