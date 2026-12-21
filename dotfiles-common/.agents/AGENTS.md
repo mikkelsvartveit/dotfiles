@@ -13,6 +13,7 @@
 
 - Err toward the simple solution that produces a minimal diff. Follow the YAGNI and KISS principles before introducing a new feature, function, interface or abstraction.
 - Use code comments sparingly, and keep them concise.
+- Always make atomic commits: keep each commit as small as possible while remaining a single self-contained, deployable logical change that builds and passes checks on its own.
 
 ## Guardrails
 
