@@ -1,84 +1,4 @@
 {
-  "version": 3,
-  "skills": {
-    "frontend-design": {
-      "source": "anthropics/skills",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/anthropics/skills.git",
-      "skillPath": "skills/frontend-design/SKILL.md",
-      "skillFolderHash": "0d5b74a14bdf3ebcd64f352d06376a2ef05ed296",
-      "pluginName": "example-skills",
-      "installedAt": "2026-04-12T09:48:11.259Z",
-      "updatedAt": "2026-09-02T16:28:33.193Z"
-    },
-    "svelte-code-writer": {
-      "source": "sveltejs/ai-tools",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/sveltejs/ai-tools.git",
-      "skillPath": "plugins/claude/svelte/skills/svelte-code-writer/SKILL.md",
-      "skillFolderHash": "d1fe3546e88768cc3bb8bbf052a059fc195f180b",
-      "installedAt": "2026-04-12T09:52:13.749Z",
-      "updatedAt": "2026-04-12T09:52:13.749Z"
-    },
-    "svelte-core-bestpractices": {
-      "source": "sveltejs/ai-tools",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/sveltejs/ai-tools.git",
-      "skillPath": "plugins/claude/svelte/skills/svelte-core-bestpractices/SKILL.md",
-      "skillFolderHash": "dc5e4f0dc9844316967acca220d313780ed452b1",
-      "installedAt": "2026-04-12T09:53:05.498Z",
-      "updatedAt": "2026-04-12T09:53:05.498Z"
-    },
-    "grill-me": {
-      "source": "mattpocock/skills",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/mattpocock/skills.git",
-      "skillPath": "skills/productivity/grill-me/SKILL.md",
-      "skillFolderHash": "3df14e2d3a89459bf300614be9247e3ce74798f8",
-      "pluginName": "mattpocock-skills",
-      "installedAt": "2026-09-01T11:26:02.078Z",
-      "updatedAt": "2026-09-01T11:26:02.078Z"
-    },
-    "grilling": {
-      "source": "mattpocock/skills",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/mattpocock/skills.git",
-      "skillPath": "skills/productivity/grilling/SKILL.md",
-      "skillFolderHash": "f0732035b8b1b60ae39454e4191caef32fa91903",
-      "pluginName": "mattpocock-skills",
-      "installedAt": "2026-09-01T11:26:02.080Z",
-      "updatedAt": "2026-09-01T11:26:02.080Z"
-    },
-    "learning-opportunities": {
-      "source": "DrCatHicks/learning-opportunities",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/DrCatHicks/learning-opportunities.git",
-      "skillPath": "learning-opportunities/skills/learning-opportunities/SKILL.md",
-      "skillFolderHash": "82786af7fea058228ded024d9ed997279fdfdb0a",
-      "installedAt": "2026-10-25T11:05:13.988Z",
-      "updatedAt": "2026-10-25T11:06:32.903Z"
-    },
-    "orient": {
-      "source": "DrCatHicks/learning-opportunities",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/DrCatHicks/learning-opportunities.git",
-      "skillPath": "orient/skills/orient/SKILL.md",
-      "skillFolderHash": "a31aa9bdb56c534117ba8ae814f0bf0a9731eee4",
-      "installedAt": "2026-10-25T11:05:13.992Z",
-      "updatedAt": "2026-10-25T11:06:32.905Z"
-    },
-    "wait-what": {
-      "source": "mattpocock/skills",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/mattpocock/skills.git",
-      "commit": "adadb05629fd2a12717e1db6b4aa698116b6c3c9",
-      "skillPath": "skills/productivity/wait-what/SKILL.md",
-      "skillFolderHash": "c8b050e6b8c711be1a9008ceacb2126914f0763e",
-      "pluginName": "mattpocock-skills",
-      "installedAt": "2026-11-30T14:37:19.748Z",
-      "updatedAt": "2026-11-30T14:37:19.748Z"
-    }
-  },
   "dismissed": {
     "findSkillsPrompt": true
   },
@@ -98,5 +18,89 @@
     "warp",
     "zed",
     "claude-code"
-  ]
+  ],
+  "skills": {
+    "frontend-design": {
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "installedAt": "2026-04-12T09:48:11.259Z",
+      "pluginName": "example-skills",
+      "skillFolderHash": "d79e2a5bb4df4a386c2adcdd9ab8709bba28c3f6",
+      "skillPath": "skills/frontend-design/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/anthropics/skills.git",
+      "updatedAt": "2026-12-22T15:00:28.587Z"
+    },
+    "grill-me": {
+      "installedAt": "2026-09-01T11:26:02.078Z",
+      "pluginName": "mattpocock-skills",
+      "skillFolderHash": "3df14e2d3a89459bf300614be9247e3ce74798f8",
+      "skillPath": "skills/productivity/grill-me/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/mattpocock/skills.git",
+      "updatedAt": "2026-09-01T11:26:02.078Z"
+    },
+    "grilling": {
+      "commit": "6634aff3416b6cd9cc6ac825ab68349096ff35eb",
+      "installedAt": "2026-09-01T11:26:02.080Z",
+      "pluginName": "mattpocock-skills",
+      "skillFolderHash": "0c1baffd5df8c711b6cb2c68948d671fbfa745fb",
+      "skillPath": "skills/productivity/grilling/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/mattpocock/skills.git",
+      "updatedAt": "2026-12-22T15:00:28.687Z"
+    },
+    "learning-opportunities": {
+      "installedAt": "2026-10-25T11:05:13.988Z",
+      "skillFolderHash": "82786af7fea058228ded024d9ed997279fdfdb0a",
+      "skillPath": "learning-opportunities/skills/learning-opportunities/SKILL.md",
+      "source": "DrCatHicks/learning-opportunities",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/DrCatHicks/learning-opportunities.git",
+      "updatedAt": "2026-10-25T11:06:32.903Z"
+    },
+    "orient": {
+      "installedAt": "2026-10-25T11:05:13.992Z",
+      "skillFolderHash": "a31aa9bdb56c534117ba8ae814f0bf0a9731eee4",
+      "skillPath": "orient/skills/orient/SKILL.md",
+      "source": "DrCatHicks/learning-opportunities",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/DrCatHicks/learning-opportunities.git",
+      "updatedAt": "2026-10-25T11:06:32.905Z"
+    },
+    "svelte-code-writer": {
+      "commit": "32e081d9b0e5f444bbdfda1cdad6a67a57275692",
+      "installedAt": "2026-04-12T09:52:13.749Z",
+      "skillFolderHash": "b3a2260821f3c1721e8378706be84fa831534080",
+      "skillPath": "plugins/claude/svelte/skills/svelte-code-writer/SKILL.md",
+      "source": "sveltejs/ai-tools",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/sveltejs/ai-tools.git",
+      "updatedAt": "2026-12-22T15:00:28.617Z"
+    },
+    "svelte-core-bestpractices": {
+      "commit": "32e081d9b0e5f444bbdfda1cdad6a67a57275692",
+      "installedAt": "2026-04-12T09:53:05.498Z",
+      "skillFolderHash": "ecbffdeeb87ec9ac53853d5bd4c30d1af0cc5c6a",
+      "skillPath": "plugins/claude/svelte/skills/svelte-core-bestpractices/SKILL.md",
+      "source": "sveltejs/ai-tools",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/sveltejs/ai-tools.git",
+      "updatedAt": "2026-12-22T15:00:28.653Z"
+    },
+    "wait-what": {
+      "commit": "adadb05629fd2a12717e1db6b4aa698116b6c3c9",
+      "installedAt": "2026-11-30T14:37:19.748Z",
+      "pluginName": "mattpocock-skills",
+      "skillFolderHash": "c8b050e6b8c711be1a9008ceacb2126914f0763e",
+      "skillPath": "skills/productivity/wait-what/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/mattpocock/skills.git",
+      "updatedAt": "2026-11-30T14:37:19.748Z"
+    }
+  },
+  "version": 3
 }
