@@ -1279,17 +1279,20 @@ describe("History sanitizer & cross-model context handoff", () => {
     const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", undefined, {
       createProc: () => makeFakeProc(),
     })
+    await bridge.setCodeMode("race-sess", false)
     const s = (bridge as any).getOrCreateSession("race-sess")
-    expect(s.startGeneration).toBe(0)
+    const generation = s.startGeneration
 
     // Kick off a startup with Code Mode off; it parks at initialize.
     const startP = (bridge as any).ensureAcpSession(s)
     await new Promise((r) => setTimeout(r, 20))
     expect(factoryCalls.length).toBe(1)
 
+    expect((await bridge.setCodeMode("race-sess", false)).starting).toBe(true)
+    expect(s.startGeneration).toBe(generation)
     // Flip the mode mid-startup: reset invalidates the in-flight start...
     const modeP = bridge.setCodeMode("race-sess", true)
-    expect((bridge as any).getOrCreateSession("race-sess").startGeneration).toBe(1)
+    expect(s.startGeneration).toBe(generation + 1)
     // ...then let the stale start proceed; it must dispose itself, not install.
     openFirstInitialize()
     await modeP
@@ -1351,6 +1354,9 @@ describe("History sanitizer & cross-model context handoff", () => {
     await waitFor(() => (bridge as any).getOrCreateSession("ses-warm-1").proc !== undefined)
     expect(factoryCalls.length).toBe(1)
     expect(bridge.getState("ses-warm-1").connected).toBe(true)
+    const warmed = bridge.getState("ses-warm-1")
+    expect(await bridge.setCodeMode("ses-warm-1", true)).toEqual(warmed)
+    expect(factoryCalls[0].disposed).toBe(false)
 
     // First real turn must reuse the warmed session — no second spawn.
     const lm = bridge.createLanguageModel("gemini-4-neon")

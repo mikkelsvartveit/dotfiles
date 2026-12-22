@@ -1060,6 +1060,10 @@ export class SessionBridgeManager {
 
   async setCodeMode(sessionID: string, codeModeEnabled: boolean): Promise<SessionPublicState> {
     const s = this.getOrCreateSession(sessionID)
+    if (s.codeModeEnabled === codeModeEnabled) {
+      if (s.resetLock) await s.resetLock
+      return this.getState(sessionID)
+    }
     s.codeModeEnabled = codeModeEnabled
     if (s.contextSnapshot) {
       s.contextSnapshot = {
