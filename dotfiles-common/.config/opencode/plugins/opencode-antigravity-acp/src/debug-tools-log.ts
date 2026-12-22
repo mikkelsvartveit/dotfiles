@@ -66,7 +66,7 @@ export function logNativeTool(name: string, kind: string | undefined, rawInput: 
 
 type CacheEvent =
   | "new" | "resumed" | "resume-fallback" | "tools-changed" | "reset" | "handoff-reset" | "timeout-reset"
-  | "primary" | "handoff" | "generate" | "compaction" | "title"
+  | "primary" | "steer" | "handoff" | "generate" | "compaction" | "title"
 
 export function logCache(sessionID: string, event: CacheEvent, counts?: {
   noCache?: number

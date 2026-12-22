@@ -17,6 +17,7 @@ import {
   hasLiveModelCatalog,
   isStructuredQuotaError,
   resolveAcpModelTarget,
+  type AcpContentBlock,
   type AcpDiscoveredModel,
   type AcpElicitationRequestParams,
   type AcpElicitationResponse,
@@ -144,6 +145,9 @@ interface PendingMcpCall {
 }
 
 interface ActiveTurn {
+  awaitingSteer?: boolean
+  steerOffsets?: number[]
+  steer?: (blocks: AcpContentBlock[]) => void
   controller?: ReadableStreamDefaultController<LanguageModelV3StreamPart>
   controllerCleanup?: () => void
   readonly bufferedParts: LanguageModelV3StreamPart[]
@@ -166,6 +170,7 @@ interface ActiveTurn {
 
 interface BridgeSession {
   readonly sessionID: string
+  pendingSteers?: Set<string>
   cwd: string
   mode: AcpMode
   codeModeEnabled: boolean
@@ -797,6 +802,38 @@ export class SessionBridgeManager {
     return s
   }
 
+  awaitingSteer(sessionID: string): boolean {
+    return this.sessions.get(sessionID)?.activeTurn?.awaitingSteer === true
+  }
+
+  setSteer(sessionID: string, id: string, enabled: boolean): void {
+    const s = this.sessions.get(sessionID)
+    if (!s || !id || (!s.activeTurn && !s.foregroundCount)) return
+    if (!enabled) {
+      s.pendingSteers?.delete(id)
+      return
+    }
+    s.pendingSteers ??= new Set()
+    s.pendingSteers.add(id)
+    if (s.activeTurn) this.yieldForSteer(s, s.activeTurn)
+  }
+
+  private yieldForSteer(s: BridgeSession, turn: ActiveTurn): void {
+    if (!s.pendingSteers?.size || !turn.controller || turn.promptSettled) return
+    if (turn.activeNativeTools.size || turn.pendingMcpCalls.size) return
+    // End only OpenCode's step. Keep agy running and buffer updates until the inbox is delivered.
+    turn.awaitingSteer = true
+    this.closeOpenBlocks(turn)
+    this.emitPart(turn, {
+      type: "finish",
+      // As with MCP continuations, "stop" would auto-retry a step with no visible output.
+      finishReason: { unified: "tool-calls", raw: "steer" },
+      usage: buildUsage(),
+      providerMetadata: { [ACP_PROVIDER_ID]: { acp: true } },
+    })
+    this.detachController(turn)?.close()
+  }
+
   updateContextSnapshot(
     sessionID: string,
     input: {
@@ -804,8 +841,25 @@ export class SessionBridgeManager {
       readonly agent: string
       readonly tools: Record<string, { readonly description: string; readonly input: any }>
     },
+    messages: readonly { role: string; id?: string }[] = [],
   ): void {
     const s = this.getOrCreateSession(sessionID)
+    if (s.pendingSteers?.size) {
+      // The SDK strips message IDs. Match inbox IDs here, then use the corresponding
+      // user blocks after OpenCode has processed attachments and prompt hooks.
+      let offset = 0
+      const offsets: number[] = []
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i]
+        if (message.role !== "user") continue
+        if (message.id && s.pendingSteers.delete(message.id)) {
+          offsets.unshift(offset)
+          if (!s.pendingSteers.size) break
+        }
+        offset++
+      }
+      if (s.activeTurn) s.activeTurn.steerOffsets = offsets
+    }
     // Local tools (e.g. question) must stay current even when tools/list is unchanged.
     const prev = s.contextSnapshot
     if (
@@ -1199,6 +1253,7 @@ export class SessionBridgeManager {
 
   async handleInterrupt(sessionID: string, reason = "Cancelled"): Promise<void> {
     const s = this.sessions.get(sessionID)
+    s?.pendingSteers?.clear()
     if (!s?.activeTurn) return
     const turn = s.activeTurn
     if (turn.flushTimer) {
@@ -2443,6 +2498,7 @@ export class SessionBridgeManager {
         if (turn.pendingMcpCalls.size > 0) {
           this.tryFlushToolCalls(s, turn)
         }
+        this.yieldForSteer(s, turn)
       }
     }
   }
@@ -2729,17 +2785,29 @@ export class SessionBridgeManager {
         }
         const s = bridge.getOrCreateSession(sessionID)
 
-        // Check if this is an OpenCode tool-result continuation step for an active ACP turn
+        // A steer can arrive alone or alongside results of a relayed tool call.
         const existingTurn = s.activeTurn
-        if (existingTurn && existingTurn.dispatchedCallIds.size > 0) {
+        if (existingTurn && (existingTurn.awaitingSteer || existingTurn.dispatchedCallIds.size > 0)) {
           const matchedResults = extractToolResultsFromPrompt(
             options.prompt,
             existingTurn.dispatchedCallIds,
           )
-          if (matchedResults.size > 0) {
+          const resumeSteer = existingTurn.awaitingSteer && existingTurn.steerOffsets?.length &&
+            s.lastModelId === resolveAcpModelTarget(bridge.catalog, modelID, variant).acpModelId
+          if (matchedResults.size > 0 || resumeSteer) {
             const stream = bridge.createBoundStream(s, existingTurn, options.abortSignal, (controller) => {
+              existingTurn.awaitingSteer = false
               while (existingTurn.bufferedParts.length > 0) {
                 controller.enqueue(existingTurn.bufferedParts.shift()!)
+              }
+              if (existingTurn.steerOffsets?.length && !existingTurn.promptError && !options.abortSignal?.aborted) {
+                const users = options.prompt.filter((m) => m.role === "user")
+                const blocks = existingTurn.steerOffsets.flatMap((offset) => {
+                  const user = users.at(-1 - offset)
+                  return user ? buildThinAcpPromptBlocks([user]) : []
+                })
+                existingTurn.steerOffsets = undefined
+                if (blocks.length) existingTurn.steer?.(blocks)
               }
 
               // Feed OpenCode's tool results back into the waiting HTTP MCP calls
@@ -2780,6 +2848,7 @@ export class SessionBridgeManager {
               } else if (!existingTurn.flushTimer && existingTurn.pendingMcpCalls.size > 0) {
                 bridge.scheduleFlushToolCalls(s, existingTurn)
               }
+              bridge.yieldForSteer(s, existingTurn)
             })
             return { stream }
           }
@@ -2823,6 +2892,7 @@ export class SessionBridgeManager {
         // Foreground reservation: protects `s.proc` from idle-LRU eviction
         // while ensureAcpSession / setModel await. Released once s.activeTurn
         // is installed (which then protects the session) or on early exit.
+        s.pendingSteers?.clear()
         s.foregroundCount = (s.foregroundCount ?? 0) + 1
         try {
           // A quota-cancelled prompt resolves asynchronously server-side; don't
@@ -3025,7 +3095,7 @@ export class SessionBridgeManager {
         const turn: ActiveTurn = {
           bufferedParts: [],
           partSeq: 0,
-           activeNativeTools: new Map(),
+          activeNativeTools: new Map(),
           relayedUpdateIds: new Set(),
           pendingMcpCalls: new Map(),
           dispatchedCallIds: new Set(),
@@ -3035,42 +3105,44 @@ export class SessionBridgeManager {
         s.activeTurn = turn
         bridge.notifyChanged(sessionID)
 
-        const stream = bridge.createBoundStream(s, turn, options.abortSignal, () => {
-          if (options.abortSignal?.aborted) return
-          s.pendingFreshHandoff = undefined
+        // agy steers via another session/prompt on the same session. Both requests
+        // can still be outstanding, and their replies may arrive in either order.
+        let outstanding = 0
+        const dispatch = (blocks: AcpContentBlock[], steering: boolean) => {
           // Consumed here but persisted only after the prompt settles
           // successfully: a failed first prompt retries with the preamble.
           let consumedPreambleSessionId: string | undefined
-          if (s.pendingPreambleSessionId === acpSessionId) {
+          if (!steering && s.pendingPreambleSessionId === acpSessionId) {
             consumedPreambleSessionId = acpSessionId
             s.pendingPreambleSessionId = undefined
             const preamble = bridge.readPreamble(s.sessionID, s.cwd)
-            if (preamble !== undefined) promptBlocks.unshift({ type: "text", text: preamble })
+            if (preamble !== undefined) blocks.unshift({ type: "text", text: preamble })
           }
-          const pending = proc.prompt(acpSessionId, promptBlocks)
+          turn.promptSettled = false
+          outstanding++
+          const pending = proc.prompt(acpSessionId, blocks)
           // Track the in-flight prompt so a follow-up turn waits for a
           // cancelled prompt to settle server-side before sending a new one
           // on the same live proc. Never rejects; clears itself on settle.
-          const tracked: Promise<void> = pending.then(
-            () => {
-              if (s.settlingPrompt === tracked) s.settlingPrompt = undefined
-            },
-            () => {
-              if (s.settlingPrompt === tracked) s.settlingPrompt = undefined
-            },
-          )
+          const settled = pending.then(() => {}, () => {})
+          const tracked = Promise.all([s.settlingPrompt, settled]).then(() => {
+            if (s.settlingPrompt === tracked) s.settlingPrompt = undefined
+          })
           s.settlingPrompt = tracked
           pending
             .then((res) => {
               if (bridge.disposed) return
-              bridge.logCache(sessionID, handoff ? "handoff" : "primary", reportedInput(res.usage))
+              bridge.logCache(sessionID, steering ? "steer" : handoff ? "handoff" : "primary", reportedInput(res.usage))
               if (consumedPreambleSessionId !== undefined) {
                 // Fire-and-forget like before: settling has happened, and an
                 // await here would delay turn teardown by storage round-trips.
                 void bridge.runPreambleDeliveredSet(s.sessionID, consumedPreambleSessionId)
               }
+              if (!turn.promptResult || res.stopReason !== "cancelled") {
+                turn.promptResult = { ...res, usage: res.usage ?? turn.promptResult?.usage }
+              }
+              if (--outstanding > 0 || turn.promptError) return
               turn.promptSettled = true
-              turn.promptResult = res
               s.lastError = null
               if (turn.flushTimer) {
                 clearTimeout(turn.flushTimer)
@@ -3096,7 +3168,7 @@ export class SessionBridgeManager {
               }
             })
             .catch((err) => {
-              if (bridge.disposed) return
+              if (bridge.disposed || turn.promptError) return
               if (consumedPreambleSessionId !== undefined && s.acpSessionId === consumedPreambleSessionId) {
                 // The first prompt never settled on a live session: re-arm so
                 // the retry still carries the preamble.
@@ -3146,6 +3218,7 @@ export class SessionBridgeManager {
                 return
               }
 
+              if (outstanding > 1 && !proc.isClosed) proc.notifyCancel(acpSessionId)
               if (turn.flushTimer) {
                 clearTimeout(turn.flushTimer)
                 turn.flushTimer = undefined
@@ -3174,6 +3247,13 @@ export class SessionBridgeManager {
               if (s.activeTurn === turn) s.activeTurn = undefined
               bridge.notifyChanged(sessionID)
             })
+        }
+        turn.steer = (blocks) => dispatch(blocks, true)
+        const stream = bridge.createBoundStream(s, turn, options.abortSignal, () => {
+          if (options.abortSignal?.aborted) return
+          s.pendingFreshHandoff = undefined
+          dispatch(promptBlocks, false)
+          bridge.yieldForSteer(s, turn)
         })
 
         return { stream }

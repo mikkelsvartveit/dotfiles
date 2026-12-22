@@ -195,6 +195,81 @@ describe("McpRelayServer", () => {
 })
 
 describe("SessionBridgeManager native ACP tool results", () => {
+  test.each(["streaming", "native tool", "relay"])("steers the live ACP turn during %s without replay or cancellation", async (phase) => {
+    const requests: { id: string; blocks: any[]; resolve: (value: any) => void }[] = []
+    let cancelled = false
+    let update!: (value: AcpSessionUpdate) => void
+    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", undefined, {
+      createProc: ({ onUpdate }) => {
+        update = value => onUpdate?.("live", value)
+        return {
+          isClosed: false, initialize: async () => ({}), authenticate: async () => ({}),
+          newSession: async () => ({ sessionId: "live" }), setModel: async () => {},
+          setMode: async () => {}, cancel: async () => { cancelled = true },
+          notifyCancel: () => { cancelled = true }, dispose: async () => {},
+          prompt: (id: string, blocks: any[]) => new Promise(resolve => requests.push({ id, blocks, resolve })),
+        } as any
+      },
+    })
+    const model = bridge.createLanguageModel("gemini-4-neon")
+    const headers = { "x-opencode-session-id": "s" }
+    const text = (text: string) => ({ type: "text", text })
+    const user = (id: string) => ({ role: "user", id, content: [text(id)] })
+    const send = async (prompt: any[]) => {
+      bridge.updateContextSnapshot("s", { systemText: "", agent: "build", tools: {} }, prompt)
+      return (await model.doStream({ prompt, headers })).stream
+    }
+    try {
+      const first = await send([user("original")])
+      const session = (bridge as any).sessions.get("s")
+      const next = [user("original")] as any[]
+      if (phase === "native tool") {
+        update({ sessionUpdate: "tool_call", toolCallId: "read", kind: "read", status: "in_progress" })
+        bridge.setSteer("s", "withdrawn", true)
+        bridge.setSteer("s", "withdrawn", false)
+      }
+      const relay = phase === "relay"
+        ? (bridge as any).handleIncomingMcpCall("s", "execute", {}, new AbortController().signal)
+        : undefined
+      if (relay) (bridge as any).tryFlushToolCalls(session, session.activeTurn)
+      bridge.setSteer("s", "queued", false)
+      bridge.setSteer("s", "correction", true)
+      if (phase === "native tool") {
+        expect(bridge.awaitingSteer("s")).toBe(false)
+        update({ sessionUpdate: "tool_call_update", toolCallId: "read", status: "completed" })
+      }
+      const parts = await readAllParts(first)
+      expect(parts.at(-1).finishReason.raw).toBe(relay ? "tool_calls" : "steer")
+      if (relay) {
+        const { toolCallId, toolName } = parts.find(p => p.type === "tool-call")
+        next.push({ role: "tool", content: [
+          { type: "tool-result", toolCallId, toolName, output: { type: "text", value: "7" } },
+        ] })
+      }
+      expect(requests).toHaveLength(1)
+      bridge.setSteer("s", "more", true)
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "buffered" } })
+      const second = await send([...next, user("correction"), user("more")])
+      if (relay) expect((await relay).content).toEqual([text("7")])
+      expect(requests.map(({ id, blocks }) => [id, blocks])).toEqual([
+        ["live", [text("original")]], ["live", [text("correction"), text("more")]],
+      ])
+      const originalFirst = phase !== "relay"
+      requests[originalFirst ? 0 : 1].resolve({ stopReason: "cancelled" })
+      await Promise.resolve()
+      expect(bridge.getState("s").busy).toBe(true)
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "after" } })
+      requests[originalFirst ? 1 : 0].resolve({ stopReason: "end_turn" })
+      const output = await readAllParts(second)
+      expect(output.filter(p => p.type === "text-delta").map(p => p.delta)).toEqual(["buffered", "after"])
+      expect(output.at(-1).finishReason.raw).toBe("end_turn")
+      expect(bridge.getState("s").busy).toBe(false)
+      expect(cancelled).toBe(false)
+    } finally {
+      await bridge.disposeAll()
+    }
+  })
+
   test.each([0, 1, 2])("rejects late and %i queued relay calls after ACP settles while preserving dispatched results", async (count) => {
     let settle!: (value: any) => void
     const prompt = new Promise<any>((resolve) => { settle = resolve })

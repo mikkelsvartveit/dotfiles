@@ -135,11 +135,11 @@ export default Plugin.define({
         Effect.sync(() => {
           if (input.model.providerID === ACP_PROVIDER_ID) {
             sanitizeForAcpModel(input.messages as any[])
-            bridge.updateContextSnapshot(input.sessionID, {
-              systemText: "",
-              agent: input.agent,
-              tools: input.tools,
-            })
+            bridge.updateContextSnapshot(
+              input.sessionID,
+              { systemText: "", agent: input.agent, tools: input.tools },
+              input.messages,
+            )
             input.system = []
             // Only clear OpenCode's request tool allowlist in Pure ACP mode;
             // when + Code Mode is enabled, OpenCode needs `input.tools` intact
@@ -151,6 +151,9 @@ export default Plugin.define({
               input.tools = question ? { question } : {}
             }
           } else {
+            if (bridge.awaitingSteer(input.sessionID)) {
+              void bridge.handleInterrupt(input.sessionID, "Switched provider")
+            }
             sanitizeForNonAcpModel(input.messages as any[])
           }
         }),
@@ -243,11 +246,14 @@ export default Plugin.define({
         )
       }
 
-      // Ensure Stop / Esc / failures / session deletion interrupt or dispose `agy acp` cleanly
+      // OpenCode drains steers only between model steps. A single ACP turn may span many.
       yield* Effect.forkScoped(
         ctx.event
           .subscribe({
-            types: ["session.execution.interrupted", "session.execution.failed", "session.deleted"],
+            types: [
+              "session.inbox.enqueued", "session.inbox.delivery.changed", "session.inbox.cancelled",
+              "session.execution.interrupted", "session.execution.failed", "session.execution.succeeded", "session.deleted",
+            ],
           })
           .pipe(
             Stream.runForEach((evt: any) => {
@@ -255,6 +261,14 @@ export default Plugin.define({
               if (typeof sid !== "string" || sid.length === 0 || !bridge.hasSession(sid)) {
                 return Effect.void
               }
+              if (evt.type.startsWith("session.inbox.")) {
+                const { item, inboxID, delivery } = evt.data
+                if (!item || item.type === "user") {
+                  bridge.setSteer(sid, inboxID, (item?.delivery ?? delivery) === "steer")
+                }
+                return Effect.void
+              }
+              if (evt.type === "session.execution.succeeded" && !bridge.awaitingSteer(sid)) return Effect.void
               return Effect.promise(async () => {
                 if (evt.type === "session.deleted") {
                   await bridge.deleteSession(sid)
@@ -262,9 +276,7 @@ export default Plugin.define({
                 }
                 await bridge.handleInterrupt(
                   sid,
-                  evt.type === "session.execution.interrupted"
-                    ? "Interrupted by user"
-                    : "Session execution failed",
+                  evt.type === "session.execution.failed" ? "Session execution failed" : "Interrupted by user",
                 )
               })
             }),
