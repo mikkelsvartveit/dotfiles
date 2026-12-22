@@ -1037,18 +1037,28 @@ describe("History sanitizer & cross-model context handoff", () => {
     await bridge.disposeAll()
   })
 
-  test("buildTextOnlyHandoffPromptBlocks caps at 16k and drops tool/reasoning parts", () => {
+  test("handoffs preserve conversation text and tool excerpts without reasoning, system prompts or file data", () => {
     const blocks = buildTextOnlyHandoffPromptBlocks(
       [
-        { role: "user", content: [{ type: "text", text: "first question" }] },
+        { role: "system", content: "private outer instructions" },
+        { role: "user", content: [
+          { type: "text", text: "first question" },
+          { type: "file", mediaType: "image/png", filename: "example.png", data: "private image bytes" },
+        ] },
         {
           role: "assistant",
           content: [
             { type: "text", text: "foreign answer with tool work" },
             { type: "tool-call", toolName: "bash", input: "{}" },
-            { type: "tool-result", toolCallId: "c1", toolName: "bash", output: { type: "text", value: "secret-output" } },
+            { type: "tool-result", toolCallId: "c1", toolName: "bash", output: { type: "text", value: "tests passed" } },
           ],
         } as any,
+        { role: "tool", content: [
+          { type: "tool-result", toolName: "read", output: { type: "content", value: [
+            { type: "text", text: "verified output" },
+            { type: "image-url", url: "https://private.example" },
+          ] } },
+        ] },
         {
           role: "assistant",
           content: [{ type: "reasoning", text: "should never leak" }] as any,
@@ -1057,7 +1067,6 @@ describe("History sanitizer & cross-model context handoff", () => {
         { role: "assistant", content: [{ type: "text", text: "second foreign reply" }] },
         { role: "user", content: [{ type: "text", text: "continue in ACP now" }] },
       ] as any,
-      { maxChars: 16_000 },
     )
     const joined = JSON.stringify(blocks)
     expect(blocks[0].type).toBe("text")
@@ -1065,8 +1074,11 @@ describe("History sanitizer & cross-model context handoff", () => {
     expect((blocks[0] as any).text).toContain("[Historical user]")
     expect((blocks[0] as any).text).toContain("[Historical assistant]")
     expect((blocks[0] as any).text).toContain("foreign answer with tool work")
-    // Tool/reasoning internals are dropped, never replayed.
-    expect(joined).not.toContain("secret-output")
+    expect(joined).toContain("example.png")
+    expect(joined).toContain("[Tool call bash:")
+    expect(joined).toContain("[Tool result bash: tests passed]")
+    expect(joined).toContain("[Historical tool]: [Tool result read: verified output")
+    expect(joined).not.toContain("private")
     expect(joined).not.toContain("should never leak")
     expect(joined).not.toContain("tool-call")
     expect(joined).not.toContain("workspace_tools_bridge")
@@ -1074,18 +1086,17 @@ describe("History sanitizer & cross-model context handoff", () => {
     // Latest raw prompt is appended last.
     expect((blocks[blocks.length - 1] as any).text).toBe("continue in ACP now")
 
-    // 16k cap: oversized history keeps the newest turns and stays bounded.
     const bigText = "x".repeat(20_000)
-    const capped = buildTextOnlyHandoffPromptBlocks(
+    const long = buildTextOnlyHandoffPromptBlocks(
       [
         { role: "user", content: [{ type: "text", text: "old question" }] },
         { role: "assistant", content: [{ type: "text", text: bigText }] },
         { role: "user", content: [{ type: "text", text: "continue in ACP now" }] },
       ] as any,
-      { maxChars: 16_000 },
     )
-    expect(((capped[0] as any).text as string).length).toBeLessThanOrEqual(16_000)
-    expect((capped[capped.length - 1] as any).text).toBe("continue in ACP now")
+    expect((long[0] as any).text).toContain("old question")
+    expect((long[0] as any).text).toContain(bigText)
+    expect(long[1]).toEqual({ type: "text", text: "continue in ACP now" })
   })
 
   test("hasUnseenNonAcpAssistantHistory only fires after a model switch", () => {
@@ -2612,47 +2623,75 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
     expect(keyWin.gemini_api_key).toBe("k")
   })
 
-  test("finding 12: handoff block (excluding latest prompt) never exceeds maxChars", () => {
-    const userText = "y".repeat(400)
-    const longPrompt = "z".repeat(1000)
-    const blocks = buildTextOnlyHandoffPromptBlocks(
-      [
-        { role: "user", content: [{ type: "text", text: userText }] },
-        { role: "assistant", content: [{ type: "text", text: userText }] },
-        { role: "user", content: [{ type: "text", text: longPrompt }] },
-      ] as any,
-      { maxChars: 500 },
-    )
-    const head = (blocks[0] as any).text as string
-    expect(head.startsWith(TEXT_ONLY_HANDOFF_HEADER)).toBe(true)
-    expect(head.length).toBeLessThanOrEqual(500)
-    // Latest user prompt is exempt from the cap and intact.
-    expect((blocks[blocks.length - 1] as any).text).toBe(longPrompt)
-    // Single oversized line is truncated with the marker, still within budget.
-    const huge = "q".repeat(2000)
-    const capped = buildTextOnlyHandoffPromptBlocks(
-      [
-        { role: "user", content: [{ type: "text", text: "q?" }] },
-        { role: "assistant", content: [{ type: "text", text: huge }] },
-        { role: "user", content: [{ type: "text", text: "go" }] },
-      ] as any,
-      { maxChars: 300 },
-    )
-    const chead = (capped[0] as any).text as string
-    expect(chead).toContain("\n... [truncated]")
-    expect(chead.length).toBeLessThanOrEqual(300)
-    expect((capped[capped.length - 1] as any).text).toBe("go")
-    // Degenerate budget: no handoff block, just the live prompt.
-    const tiny = buildTextOnlyHandoffPromptBlocks(
-      [
-        { role: "user", content: [{ type: "text", text: "q?" }] },
-        { role: "assistant", content: [{ type: "text", text: huge }] },
-        { role: "user", content: [{ type: "text", text: "go" }] },
-      ] as any,
-      { maxChars: 10 },
-    )
-    expect(tiny).toHaveLength(1)
-    expect((tiny[0] as any).text).toBe("go")
+  test("tool excerpts mark truncation and a completed user request is never sent again as a live request", () => {
+    const blocks = buildTextOnlyHandoffPromptBlocks([
+      { role: "user", content: [{ type: "text", text: "prior request" }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "call", toolName: "test",
+        output: { type: "error-text", value: "q".repeat(6042) } }] },
+    ])
+    const head = (blocks[0] as any).text
+    expect(head).toContain("[Historical user]: prior request")
+    expect(head).toContain("[Tool result test ERROR:")
+    expect(head).toContain("[truncated 42 chars]")
+    expect(blocks[1]).toEqual({ type: "text", text: "Continue." })
+  })
+
+  test.each(["live", "resumed", "missing", "warmed fork"])("returning to ACP with a %s session", async (scenario) => {
+    const proc = makeIdleFakeProc()
+    const ctx = makeMockCtx(scenario === "live" || scenario === "warmed fork" ? {} : { "antigravity-acp:session:s": "original" })
+    if (scenario === "warmed fork") ctx.session.get = () => Effect.succeed({ location: ctx.location, fork: { sessionID: "parent" } })
+    let created = 0
+    proc.newSession = async () => ({ sessionId: `new-${++created}` })
+    if (scenario === "missing") proc.resumeSession = async () => { throw Object.assign(new Error("gone"), { acpCode: -32002 }) }
+    const bridge = new SessionBridgeManager(ctx, ctx.location.directory, undefined, { createProc: () => proc })
+    const user = (text: string) => ({ role: "user", content: [{ type: "text", text }] })
+    const reply = { role: "assistant", content: [{ type: "text", text: "prior ACP reply", native: { [ACP_PROVIDER_ID]: { acp: true } } }] }
+    const send = (prompt: any[]) => bridge.createLanguageModel("gemini-4-neon").doGenerate({
+      prompt, headers: { "x-opencode-session-id": "s" },
+    })
+    try {
+      if (scenario === "live") await send([user("first")])
+      if (scenario === "warmed fork") {
+        await warmWithTools(bridge, "s")
+        await waitFor(() => bridge.getState("s").connected)
+        expect(await (bridge as any).runStorageGet("s")).toBeUndefined()
+      }
+      const history = [user("first"), reply, user("question elsewhere"),
+        { role: "assistant", content: [{ type: "text", text: "foreign reply" }] }, user("continue")]
+      await send(history)
+      const blocks = proc._state.prompts.at(-1)
+      expect(blocks[0].text).toContain("question elsewhere")
+      expect(blocks[0].text).toContain("foreign reply")
+      expect(blocks[0].text.includes("prior ACP reply")).toBe(scenario === "missing" || scenario === "warmed fork")
+      expect(blocks[1]).toEqual({ type: "text", text: "continue" })
+      await send([...history, reply, user("next")])
+      expect(proc._state.prompts.at(-1)).toEqual([{ type: "text", text: "next" }])
+      expect(created).toBe(scenario === "resumed" ? 0 : 1)
+    } finally {
+      await bridge.disposeAll()
+    }
+  })
+
+  test("a failed first handoff to an empty session restores prior ACP history on manual retry", async () => {
+    const proc = makeIdleFakeProc(async () => {
+      if (proc._state.prompts.length === 1) throw new Error("prompt failed")
+      return { stopReason: "end_turn" }
+    })
+    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", undefined, { createProc: () => proc })
+    const send = () => bridge.createLanguageModel("gemini-4-neon").doGenerate({
+      headers: { "x-opencode-session-id": "s" },
+      prompt: [
+        { role: "assistant", content: [{ type: "text", text: "prior ACP reply", providerOptions: { [ACP_PROVIDER_ID]: { acp: true } } }] },
+        { role: "user", content: [{ type: "text", text: "continue" }] },
+      ],
+    })
+    try {
+      await expect(send()).rejects.toThrow("prompt failed")
+      await send()
+      expect(proc._state.prompts[1][0].text).toContain("prior ACP reply")
+    } finally {
+      await bridge.disposeAll()
+    }
   })
 })
 

@@ -34,7 +34,7 @@ import {
   buildTextOnlyHandoffPromptBlocks,
   buildThinAcpPromptBlocks,
   extractToolResultsFromPrompt,
-  hasUnseenNonAcpAssistantHistory,
+  handoffStart,
   isSyntheticRestartAfterError,
 } from "./history-sanitizer.js"
 import { McpRelayServer, relayTools, type McpCallToolResult, type McpToolDescriptor } from "./mcp-relay.js"
@@ -1684,10 +1684,12 @@ export class SessionBridgeManager {
     // would otherwise shrink a plain `let` to its `undefined` initializer.
     const adoption: { winner?: { proc: AcpProcess; acpSessionId: string } } = {}
     const startPromise = (async () => {
+      let hasHistory = false
       try {
         const info = await Effect.runPromise(
           this.ctx.session.get({ sessionID: s.sessionID as any }),
         )
+        hasHistory = Boolean(info?.fork || info?.time?.idle)
         const dir = (info as any)?.location?.directory ?? (info as any)?.directory
         if (typeof dir === "string" && dir.length > 0) {
           s.cwd = dir
@@ -1835,17 +1837,10 @@ export class SessionBridgeManager {
         }
         s.acpToolsSignature = acpToolsSignatureFor(s)
         s.lastError = null
-        // A warm-driven fresh *replacement* (a stored id existed but resume
-        // failed) owns no server-side history: arm the text-handoff restore
-        // consumed by the first real turn. Persisting is deferred until that
-        // first turn consumes `pendingFreshHandoff` (see doStream): a bridge
-        // restart before turn 1 then still resumes the prior id, fails resume,
-        // and re-arms the handoff instead of silently adopting an empty fresh
-        // session with the flag lost. Brand-new warms (no prior stored id)
-        // persist immediately so LRU eviction keeps a resumable id.
-        if (freshSession && opts?.markFreshHandoff && storedId) {
-          s.pendingFreshHandoff = true
-        } else {
+        // An empty warmed session can belong to an OpenCode fork with copied history.
+        if (freshSession && opts?.markFreshHandoff) s.pendingFreshHandoff = true
+        // After a reload, an unprompted replacement would look like it already owned the history.
+        if (!s.pendingFreshHandoff || (!storedId && !hasHistory)) {
           await this.runStorageSet(s.sessionID, s.acpSessionId)
         }
 
@@ -2749,7 +2744,7 @@ export class SessionBridgeManager {
           selected = true
           // The host already selected the context window; a truncated handoff could lose the
           // very messages that compaction is about to replace.
-          const blocks = buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: Infinity })
+          const blocks = buildTextOnlyHandoffPromptBlocks(options.prompt)
           blocks.unshift({ type: "text", text: "Answer from the supplied conversation only. Do not use tools or take actions." })
           const result = await proc.prompt(sessionId, blocks, { signal })
           this.logCache(sessionID, kind, reportedInput(result.usage))
@@ -3013,15 +3008,9 @@ export class SessionBridgeManager {
         const postSettleCooldown = cooldownResponse()
         if (postSettleCooldown) return postSettleCooldown
 
-        // T3-Code-style create_with_handoff (v0.2.0): never hit a thread lock.
-        // Normal ACP-to-ACP flow (no unseen non-ACP turns) uses the raw thin
-        // prompt; switching back after normal-model turns starts a fresh agy
-        // session on the SAME live proc (no respawn/re-auth) and sends a
-        // plain-text-only handoff (no tool/reasoning replay).
-        const needsHandoff = hasUnseenNonAcpAssistantHistory(options.prompt)
-        if (needsHandoff) {
-          await bridge.softResetForHandoff(sessionID)
-        }
+        // Without a shared checkpoint a saved session may contain unrelated history.
+        const start = handoffStart(options.prompt)
+        if (start === 0) await bridge.softResetForHandoff(sessionID)
 
         const resumeFailedResponse = (err: unknown) => {
           if (!(err instanceof AcpResumeFailedError)) return undefined
@@ -3113,29 +3102,16 @@ export class SessionBridgeManager {
           }
         }
 
-        // T3-Code-style create_with_handoff: plain-text-only history when
-        // switching back after normal-model turns, else raw thin prompt.
-        // Zero outer system prompt, zero tool schemas, zero tool/reasoning replay.
-        // Fallback: if session/resume failed on an existing ACP thread, the fresh
-        // session/new owns no history — hand off prior turns as plain text so the
-        // earlier conversation isn't silently lost. Brand-new conversations (a
-        // single user turn, nothing prior) stay on the raw thin prompt.
-        // pendingFreshHandoff covers the warm path: the fresh install happened
-        // in an earlier call, so this turn consumes the flag to restore history.
-        const nonSystemTurnCount = options.prompt.filter((m) => m.role !== "system").length
-        const hadPendingFresh = s.pendingFreshHandoff === true
-        // A cancelled setup can leave a fresh session installed without its
-        // first prompt. On retry pendingFreshHandoff still triggers the handoff.
-        const hadFreshStart = freshSession || hadPendingFresh
-        if (hadPendingFresh && !freshSession) {
-          // Warm-installed fresh session deferred its storage write: persist
-          // on its first real turn.
+        // A new session needs the whole transcript. A resumed session already owns
+        // its earlier ACP turns, including native tool state.
+        const hadFreshStart = freshSession || s.pendingFreshHandoff === true
+        if (s.pendingFreshHandoff && !freshSession) {
           await bridge.runStorageSet(sessionID, acpSessionId)
         }
         options.abortSignal?.throwIfAborted()
-        const handoff = needsHandoff || (hadFreshStart && nonSystemTurnCount > 1)
+        const handoff = start !== undefined || (hadFreshStart && options.prompt.filter(m => m.role !== "system").length > 1)
         const promptBlocks = handoff
-          ? buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: 16_000 })
+          ? buildTextOnlyHandoffPromptBlocks(hadFreshStart ? options.prompt : options.prompt.slice(start))
           : steerBlocks?.length
             ? steerBlocks
             : buildThinAcpPromptBlocks(options.prompt)
@@ -3222,6 +3198,9 @@ export class SessionBridgeManager {
             })
             .catch((err) => {
               if (bridge.disposed || turn.promptError) return
+              if (!steering && handoff && hadFreshStart && s.acpSessionId === acpSessionId) {
+                s.pendingFreshHandoff = true
+              }
               if (consumedPreambleSessionId !== undefined && s.acpSessionId === consumedPreambleSessionId) {
                 // The first prompt never settled on a live session: re-arm so
                 // the retry still carries the preamble.
