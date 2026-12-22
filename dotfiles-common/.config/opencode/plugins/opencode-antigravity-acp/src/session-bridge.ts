@@ -2599,6 +2599,83 @@ export class SessionBridgeManager {
     })
   }
 
+  // OpenCode uses the primary session ID for /btw and background summaries.
+  // These calls must never join its tool loop, consume a warm spare or persist a session ID.
+  private oneShotStream(sessionID: string, modelID: string, variant: string | undefined, options: LanguageModelV3CallOptions) {
+    const cwd = this.sessions.get(sessionID)?.cwd ?? this.defaultCwd
+    const signal = options.abortSignal
+    let proc: AcpProcess | undefined
+    let stopped = false
+    const stop = () => {
+      stopped = true
+      proc?.killImmediate()
+    }
+    return new ReadableStream<LanguageModelV3StreamPart>({
+      cancel: stop,
+      start: async (controller) => {
+        controller.enqueue({ type: "stream-start", warnings: [] })
+        signal?.addEventListener("abort", stop, { once: true })
+        let sessionId: string | undefined
+        let used: number | undefined
+        let started = false
+        try {
+          await this.loadPersistedCooldown()
+          signal?.throwIfAborted()
+          if (stopped || this.disposed) throw new PluginDisposedError()
+          const cooldown = this.cooldownForModel(modelID)
+          if (cooldown) throw new Error(`Antigravity ACP cooldown active: ${cooldown.reason}`)
+          proc = this.createProcFn({
+            cwd,
+            sandbox: true,
+            onPermissionRequest: async () => ({ outcome: "cancelled" }),
+            onElicitation: async () => ({ action: "decline" }),
+            onUpdate: (id, update) => {
+              if (stopped || id !== sessionId) return
+              if (update.sessionUpdate === "usage_update") used = update.used
+              if (update.sessionUpdate === "tool_call") stop()
+              if (update.sessionUpdate !== "agent_message_chunk") return
+              const content = update.content
+              if (!content || !("text" in content) || !content.text) return
+              if (!started) controller.enqueue({ type: "text-start", id: "answer" })
+              started = true
+              controller.enqueue({ type: "text-delta", id: "answer", delta: content.text })
+            },
+          })
+          this.activeProcs.add(proc)
+          await proc.initialize()
+          await proc.authenticate()
+          const session = await proc.newSession({ cwd, mcpServers: [] })
+          sessionId = session.sessionId
+          if (!sessionId) throw new Error("Missing one-shot ACP session ID")
+          await selectModel(proc, sessionId, resolveAcpModelTarget(this.catalog, modelID, variant))
+          // The host already selected the context window; a truncated handoff could lose the
+          // very messages that compaction is about to replace.
+          const blocks = buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: Infinity })
+          blocks.unshift({ type: "text", text: "Answer from the supplied conversation only. Do not use tools or take actions." })
+          const result = await proc.prompt(sessionId, blocks, { signal })
+          if (stopped || !started) throw new Error("Antigravity returned no one-shot answer")
+          controller.enqueue({ type: "text-end", id: "answer" })
+          controller.enqueue({
+            type: "finish",
+            finishReason: { unified: result.stopReason === "max_tokens" ? "length" : "stop", raw: result.stopReason },
+            usage: buildUsage(result.usage, used),
+          })
+          controller.close()
+        } catch (error) {
+          const bucket = error instanceof Error && breakerBucket(error, modelID)
+          if (bucket && !stopped) this.tripCircuitBreaker(bucket)
+          controller.error(signal?.reason ?? error)
+        } finally {
+          signal?.removeEventListener("abort", stop)
+          if (proc && this.activeProcs.delete(proc)) {
+            if (sessionId && !proc.isClosed) await proc.closeSession(sessionId).catch(() => {})
+            await proc.dispose().catch(() => {})
+          }
+        }
+      },
+    })
+  }
+
   createLanguageModel(modelID: string): LanguageModelV3 {
     const bridge = this
     return {
@@ -2649,6 +2726,10 @@ export class SessionBridgeManager {
         const hdrs = options.headers ?? {}
         const sessionID = String(hdrs["x-opencode-session-id"] ?? "__default__")
         const variant = String(hdrs["x-opencode-variant"] ?? "") || undefined
+        const kind = hdrs["x-opencode-request-kind"]
+        if (kind === "generate" || kind === "compaction" || kind === "title") {
+          return { stream: bridge.oneShotStream(sessionID, modelID, variant, options) }
+        }
         const s = bridge.getOrCreateSession(sessionID)
 
         // Check if this is an OpenCode tool-result continuation step for an active ACP turn

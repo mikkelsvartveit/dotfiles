@@ -156,20 +156,18 @@ export default Plugin.define({
         }),
       )
 
-      // Compaction, generate and title requests do not run `context`: the host hands their message list to
-      // their own hook. Without this, an ACP-hosted tool call stays a tool call in the history sent to another
-      // provider, which Anthropic Messages and OpenAI Chat can reject. The ACP model's own turns are sanitized by
-      // the `context` hook above, so this does nothing for it.
-      const sanitizeOtherModels = (input: {
+      // One-shot requests skip `context`. Sanitize without replacing the primary tool snapshot.
+      const sanitizeOneShot = (input: {
         readonly model: { readonly providerID: string }
         messages: unknown[]
       }) =>
         Effect.sync(() => {
-          if (input.model.providerID !== ACP_PROVIDER_ID) sanitizeForNonAcpModel(input.messages as any[])
+          if (input.model.providerID === ACP_PROVIDER_ID) sanitizeForAcpModel(input.messages)
+          else sanitizeForNonAcpModel(input.messages)
         })
-      yield* ctx.session.hook("compaction", sanitizeOtherModels)
-      yield* ctx.session.hook("generate", sanitizeOtherModels)
-      yield* ctx.session.hook("title", sanitizeOtherModels)
+      yield* ctx.session.hook("compaction", sanitizeOneShot)
+      yield* ctx.session.hook("generate", sanitizeOneShot)
+      yield* ctx.session.hook("title", sanitizeOneShot)
 
       // Pass exact sessionID, request kind, and selected variant into LanguageModelV3.doStream via headers
       yield* ctx.session.hook(

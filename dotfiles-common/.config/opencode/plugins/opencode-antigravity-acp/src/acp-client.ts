@@ -396,6 +396,7 @@ export interface AcpProcessOptions {
   readonly binaryPath?: string
   readonly extraDirs?: readonly string[]
   readonly dangerouslySkipPermissions?: boolean
+  readonly sandbox?: boolean
   readonly onUpdate?: (sessionId: string, update: AcpSessionUpdate) => void
   readonly onPermissionRequest?: (
     params: AcpPermissionRequestParams,
@@ -522,6 +523,7 @@ export class AcpProcess {
 
   constructor(private readonly options: AcpProcessOptions) {
     const args = ["acp", "--stdio", "--process-per-session"]
+    if (options.sandbox) args.push("--sandbox")
     if (options.dangerouslySkipPermissions) {
       args.push("--dangerously-skip-permissions")
     }

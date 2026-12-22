@@ -3268,6 +3268,113 @@ describe("Antigravity questions via OpenCode's question tool", () => {
   })
 })
 
+describe("One-shot requests", () => {
+  const headers = { "x-opencode-session-id": "shared" }
+  const user = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }] })
+
+  test("/btw and compaction cannot interrupt or modify an active turn", async () => {
+    const main = Promise.withResolvers<{ stopReason: string }>()
+    const prompts: string[] = []
+    const closed: string[] = []
+    const cancelled: string[] = []
+    const processes: any[] = []
+    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp", undefined, {
+      createProc: (opts) => {
+        const id = `acp-${processes.push(opts)}`
+        return {
+          initialize: async () => {},
+          authenticate: async () => {},
+          newSession: async ({ mcpServers }: any) => {
+            if (id !== "acp-1") expect(mcpServers).toEqual([])
+            return { sessionId: id }
+          },
+          setMode: async () => {},
+          setModel: async () => {},
+          cancel: async () => { cancelled.push(id) },
+          prompt: async (_: string, blocks: any[]) => {
+            prompts.push(JSON.stringify(blocks))
+            if (id === "acp-1") return main.promise
+            opts.onUpdate?.(id, { sessionUpdate: "session_info_update", title: "unrelated" })
+            opts.onUpdate?.(id, { sessionUpdate: "agent_message_chunk", content: { text: id } })
+            return { stopReason: "end_turn", usage: { outputTokens: 7 } }
+          },
+          closeSession: async () => {},
+          dispose: async () => { closed.push(id) },
+        } as any
+      },
+    })
+    try {
+      const model = bridge.createLanguageModel("gemini-4-neon")
+      const primary = await model.doStream({ headers, prompt: [user("main")] })
+      const state = bridge.getState("shared")
+      const answers = await Promise.all(["generate", "compaction"].map((kind) =>
+        model.doGenerate({
+          headers: { ...headers, "x-opencode-request-kind": kind },
+          prompt: [
+            user("old context"),
+            { role: "assistant", content: [
+              { type: "text", text: "x".repeat(18000) },
+              { type: "reasoning", text: "private reasoning" },
+            ] },
+            user(kind),
+          ],
+        }),
+      ))
+      expect(answers.map(a => a.content)).toEqual([
+        [{ type: "text", text: "acp-2" }], [{ type: "text", text: "acp-3" }],
+      ])
+      expect(answers[0].usage.outputTokens.total).toBe(7)
+      expect(prompts).toHaveLength(3)
+      for (const text of prompts.slice(1)) {
+        expect(text).toContain("old context")
+        expect(text).not.toContain("private reasoning")
+      }
+      expect(processes[1].sandbox).toBe(true)
+      expect(await processes[1].onPermissionRequest({})).toEqual({ outcome: "cancelled" })
+      expect(cancelled).toEqual([])
+      expect(closed.sort()).toEqual(["acp-2", "acp-3"])
+      expect(bridge.getState("shared")).toEqual(state)
+      expect(await (bridge as any).runStorageGet("shared")).toBe("acp-1")
+      main.resolve({ stopReason: "end_turn" })
+      expect((await readAllParts(primary.stream)).at(-1).finishReason.raw).toBe("end_turn")
+    } finally {
+      await bridge.disposeAll()
+    }
+  })
+
+  test("aborting a side question disposes its process without creating a primary session", async () => {
+    const pending = Promise.withResolvers<never>()
+    const started = Promise.withResolvers<void>()
+    const abort = new AbortController()
+    let disposed = false
+    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp", undefined, {
+      createProc: () => ({
+        initialize: async () => {}, authenticate: async () => {},
+        newSession: async () => ({ sessionId: "temporary" }),
+        setModel: async () => {},
+        prompt: () => { started.resolve(); return pending.promise },
+        killImmediate: () => pending.reject(new Error("killed")),
+        closeSession: async () => {},
+        dispose: async () => { disposed = true },
+      }) as any,
+    })
+    try {
+      const answer = bridge.createLanguageModel("gemini-4-neon").doGenerate({
+        headers: { ...headers, "x-opencode-request-kind": "generate" },
+        prompt: [user("side")],
+        abortSignal: abort.signal,
+      })
+      await started.promise
+      abort.abort(new Error("side cancelled"))
+      await expect(answer).rejects.toThrow("side cancelled")
+      expect(disposed).toBe(true)
+      expect(bridge.hasSession("shared")).toBe(false)
+    } finally {
+      await bridge.disposeAll()
+    }
+  })
+})
+
 describe("Auxiliary session hooks, fallback title, parameterized data: URIs", () => {
   type Reg = { name: string; fn: (input: any) => any; opts?: any }
 
