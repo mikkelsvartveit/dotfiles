@@ -176,6 +176,11 @@ export default Plugin.define({
         Effect.promise(() => bridge.forkSession(sessionID)),
       )
 
+      // agy owns retries. Replaying a failed ACP turn can repeat side effects.
+      yield* ctx.session.hook("retry", (input) => Effect.sync(() => {
+        input.decision = { retry: false }
+      }), { providerID: ACP_PROVIDER_ID as any })
+
       // Pass exact sessionID, request kind, and selected variant into LanguageModelV3.doStream via headers
       yield* ctx.session.hook(
         "model.request",

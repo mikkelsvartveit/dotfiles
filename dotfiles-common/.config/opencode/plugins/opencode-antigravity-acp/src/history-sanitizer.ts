@@ -459,9 +459,7 @@ export function hasNonAcpAssistantHistory(prompt: LanguageModelV3Prompt): boolea
 }
 
 /**
- * Local plugin status/cooldown replies (circuit-open, restart-skip, missing
- * CLI) are emitted by `createImmediateTextStream` with a
- * `{ [ACP_PROVIDER_ID]: { localStatus: true } }` marker. They are neither ACP
+ * Older versions emitted status/cooldown replies with a localStatus marker. They are neither ACP
  * turns nor foreign model turns and must be skipped when scanning history.
  */
 export function isLocalStatusMessage(msg: LanguageModelV3Prompt[number]): boolean {

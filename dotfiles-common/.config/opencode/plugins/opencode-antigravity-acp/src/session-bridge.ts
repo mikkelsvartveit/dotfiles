@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
+import { APICallError } from "@ai-sdk/provider"
 import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
@@ -303,13 +304,10 @@ function mayFallBackToNewSession(err: unknown): boolean {
   return e?.acpCode === -32603 && typeof e.message === "string" && /failed to read session/i.test(e.message)
 }
 
-/**
- * Thrown when `session/resume` fails for a reason that is not about the stored session. It is turned into a local
- * status message instead of a rejected stream, because OpenCode Core retries a failed model call.
- */
+/** A transient resume failure must not replace the saved session. */
 class AcpResumeFailedError extends Error {
   constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause))
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
     this.name = "AcpResumeFailedError"
   }
 }
@@ -354,6 +352,14 @@ function breakerBucket(error: Error, modelID: string): CooldownBucket | undefine
   if (isStructuredQuotaError(error) || acpCode === 429 || /RESOURCE_EXHAUSTED|Individual quota reached|\(code 429\)/i.test(error.message)) {
     return quotaBucketForModel(modelID)
   }
+}
+
+function providerError(message: string, statusCode?: number) {
+  if (!statusCode) return new Error(message)
+  return new APICallError({
+    message, statusCode, isRetryable: false, url: "acp://antigravity/session/prompt",
+    requestBodyValues: undefined, responseBody: JSON.stringify({ error: { message } }),
+  })
 }
 
 let sharedCatalog: readonly AcpDiscoveredModel[] | undefined
@@ -780,12 +786,12 @@ export class SessionBridgeManager {
   }
 
   /** Effective cooldown for a model: the global breaker wins, else its quota pool. */
-  private cooldownForModel(modelID: string): { until: number; reason: string } | undefined {
+  private cooldownForModel(modelID: string) {
     const now = Date.now()
     const g = this.cooldownsByBucket.get("global")
-    if (g && g.until > now) return g
+    if (g && g.until > now) return { ...g, status: 403 }
     const b = this.cooldownsByBucket.get(quotaBucketForModel(modelID))
-    if (b && b.until > now) return b
+    if (b && b.until > now) return { ...b, status: 429 }
     return undefined
   }
 
@@ -1364,13 +1370,15 @@ export class SessionBridgeManager {
     this.notifyChanged(sessionID)
   }
 
-  private finishTurnCleanStop(
+  private failTurn(
     s: BridgeSession,
     turn: ActiveTurn,
     text: string,
     rawFinish: string,
-    local = false,
+    statusCode?: number,
   ): void {
+    turn.promptSettled = true
+    turn.promptError = providerError(text, statusCode)
     if (turn.flushTimer) {
       clearTimeout(turn.flushTimer)
       turn.flushTimer = undefined
@@ -1395,35 +1403,19 @@ export class SessionBridgeManager {
       }
     }
     turn.pendingMcpCalls.clear()
-    turn.dispatchedCallIds.clear()
 
     this.closeOpenBlocks(turn)
     this.finishUnconfirmedNativeTools(turn)
-    const textId = `t_${++turn.partSeq}`
-    const meta = local
-      ? { providerMetadata: { [ACP_PROVIDER_ID]: { localStatus: true } } }
-      : { providerMetadata: { [ACP_PROVIDER_ID]: { acp: true } } }
-    this.emitPart(turn, {
-      type: "text-start",
-      id: textId,
-      ...meta,
-    })
-    this.emitPart(turn, {
-      type: "text-delta",
-      id: textId,
-      delta: text,
-    })
-    this.emitPart(turn, {
-      type: "text-end",
-      id: textId,
-      ...meta,
-    })
+    this.emitPart(turn, { type: "error", error: turn.promptError })
     this.emitPart(turn, {
       type: "finish",
-      finishReason: { unified: "stop", raw: rawFinish },
+      finishReason: { unified: "error", raw: rawFinish },
       usage: buildUsage(turn.promptResult?.usage, s.lastContextUsed),
-      ...meta,
     })
+    // A failed prompt can settle while OpenCode is executing a relayed tool.
+    // Deliver the buffered error on that step's continuation instead of resending the prompt.
+    if (!turn.controller && (turn.dispatchedCallIds.size || turn.awaitingSteer)) return
+    turn.dispatchedCallIds.clear()
     const ctrl = this.detachController(turn)
     try {
       ctrl?.close()
@@ -1455,12 +1447,11 @@ export class SessionBridgeManager {
     const snapshot = [...this.sessions.values()]
     for (const s of snapshot) {
       if (s.activeTurn) {
-        this.finishTurnCleanStop(
+        this.failTurn(
           s,
           s.activeTurn,
           "Plugin reloaded (e.g. file saved during development) — agy sessions were torn down. Send a new message to continue; history restores via text handoff.",
           "plugin_unloaded",
-          true,
         )
       }
     }
@@ -1922,37 +1913,7 @@ export class SessionBridgeManager {
     s.lastModeApplied = undefined
     s.settlingPrompt = undefined
     s.pendingFreshHandoff = undefined
-    if (s.activeTurn) {
-      const turn = s.activeTurn
-      if (turn.flushTimer) {
-        clearTimeout(turn.flushTimer)
-        turn.flushTimer = undefined
-      }
-      this.clearMcpWrapperWatchdog(turn)
-      this.finishControllerWithError(
-        turn,
-        new Error(s.lastError),
-      )
-      for (const c of turn.pendingMcpCalls.values()) {
-        if (!c.resolved) {
-          c.resolved = true
-          try {
-            c.abortCleanup?.()
-          } catch {}
-          c.abortCleanup = undefined
-          c.resolve({ content: [{ type: "text", text: "ACP process exited" }], isError: true })
-        } else {
-          try {
-            c.abortCleanup?.()
-          } catch {}
-          c.abortCleanup = undefined
-        }
-      }
-      turn.pendingMcpCalls.clear()
-      turn.dispatchedCallIds.clear()
-      turn.bufferedParts.length = 0
-      s.activeTurn = undefined
-    }
+    if (s.activeTurn && !s.activeTurn.promptError) this.failTurn(s, s.activeTurn, s.lastError, "process_exited")
     if (s.proc === proc) s.proc = undefined
     this.notifyChanged(s.sessionID)
   }
@@ -2678,36 +2639,20 @@ export class SessionBridgeManager {
     this.notifyChanged(s.sessionID)
   }
 
-  private createImmediateTextStream(
+  private errorStream(
     text: string,
     rawFinish: string,
     priorUsage?: AcpPromptResult["usage"],
+    statusCode?: number,
   ): ReadableStream<LanguageModelV3StreamPart> {
-    // Local harness statuses (cooldown blocks, restarts, missing CLI), not
-    // turns that ran through `agy acp`. Tagged with a localStatus marker so
-    // hasUnseenNonAcpAssistantHistory skips them: they are neither a completed
-    // ACP handoff checkpoint nor a foreign model turn.
-    const id = "t_1"
-    const localMeta = { providerMetadata: { [ACP_PROVIDER_ID]: { localStatus: true } } } as const
     return new ReadableStream<LanguageModelV3StreamPart>({
       start: (controller) => {
         controller.enqueue({ type: "stream-start", warnings: [] })
-        controller.enqueue({
-          type: "text-start",
-          id,
-          ...localMeta,
-        })
-        controller.enqueue({ type: "text-delta", id, delta: text })
-        controller.enqueue({
-          type: "text-end",
-          id,
-          ...localMeta,
-        })
+        controller.enqueue({ type: "error", error: providerError(text, statusCode) })
         controller.enqueue({
           type: "finish",
-          finishReason: { unified: "stop", raw: rawFinish },
+          finishReason: { unified: "error", raw: rawFinish },
           usage: buildUsage(priorUsage),
-          ...localMeta,
         })
         controller.close()
       },
@@ -2744,7 +2689,7 @@ export class SessionBridgeManager {
           signal?.throwIfAborted()
           if (stopped || this.disposed) throw new PluginDisposedError()
           const cooldown = this.cooldownForModel(modelID)
-          if (cooldown) throw new Error(`Antigravity ACP cooldown active: ${cooldown.reason}`)
+          if (cooldown) throw providerError(`Antigravity ACP cooldown active: ${cooldown.reason}`, cooldown.status)
           proc = this.createProcFn({
             cwd,
             sandbox: true,
@@ -2786,7 +2731,8 @@ export class SessionBridgeManager {
         } catch (error) {
           const bucket = error instanceof Error && breakerBucket(error, modelID)
           if (bucket && !stopped) this.tripCircuitBreaker(bucket)
-          controller.error(signal?.reason ?? error)
+          controller.error(signal?.reason ?? (bucket && error instanceof Error
+            ? providerError(error.message, bucket === "global" ? 403 : 429) : error))
         } finally {
           signal?.removeEventListener("abort", stop)
           if (proc && this.activeProcs.delete(proc)) {
@@ -2839,7 +2785,7 @@ export class SessionBridgeManager {
         options.abortSignal?.throwIfAborted()
         if (bridge.disposed) {
           return {
-            stream: bridge.createImmediateTextStream(
+            stream: bridge.errorStream(
               "Antigravity ACP plugin was disabled or reloaded. Send a new message to continue.",
               "plugin_disposed",
             ),
@@ -2876,11 +2822,17 @@ export class SessionBridgeManager {
           const switchTarget =
             hasSteer &&
             s.lastModelId !== resolveAcpModelTarget(bridge.catalog, modelID, variant).acpModelId
-          if (!switchTarget && (matchedResults.size > 0 || (existingTurn.awaitingSteer && hasSteer))) {
+          if (!switchTarget && (matchedResults.size > 0 || (existingTurn.awaitingSteer && (hasSteer || existingTurn.promptError)))) {
             const stream = bridge.createBoundStream(s, existingTurn, options.abortSignal, (controller) => {
               existingTurn.awaitingSteer = false
               while (existingTurn.bufferedParts.length > 0) {
                 controller.enqueue(existingTurn.bufferedParts.shift()!)
+              }
+              if (existingTurn.promptError) {
+                bridge.detachController(existingTurn)
+                s.activeTurn = undefined
+                controller.close()
+                return
               }
               if (steerBlocks?.length && !options.abortSignal?.aborted) existingTurn.steer?.(steerBlocks)
 
@@ -2913,12 +2865,7 @@ export class SessionBridgeManager {
               }
 
               if (existingTurn.promptSettled) {
-                if (existingTurn.promptError) {
-                  bridge.finishControllerWithError(existingTurn, existingTurn.promptError)
-                  s.activeTurn = undefined
-                } else {
-                  bridge.finalizeTurnStop(s, existingTurn)
-                }
+                bridge.finalizeTurnStop(s, existingTurn)
               } else if (!existingTurn.flushTimer && existingTurn.pendingMcpCalls.size > 0) {
                 bridge.scheduleFlushToolCalls(s, existingTurn)
               }
@@ -2934,7 +2881,7 @@ export class SessionBridgeManager {
 
         if (isSyntheticRestartAfterError(options.prompt)) {
           return {
-            stream: bridge.createImmediateTextStream(
+            stream: bridge.errorStream(
               "Skipped auto-resume after server restart because the previous Antigravity turn halted on an API error. Send a new message when ready.",
               "restart_skipped",
             ),
@@ -2946,16 +2893,17 @@ export class SessionBridgeManager {
         // Per-pool breaker: the global cooldown blocks everything, otherwise
         // only the current turn's quota pool is gated — switching pools works
         // with zero lockout.
-        const activeCooldown = bridge.cooldownForModel(modelID)
-        if (activeCooldown) {
-          const secs = Math.ceil((activeCooldown.until - Date.now()) / 1000)
-          return {
-            stream: bridge.createImmediateTextStream(
-              `Antigravity ACP cooldown active (${secs}s remaining) after upstream API error (${activeCooldown.reason}) to protect your account from retry loops.`,
-              "circuit_open",
-            ),
-          }
+        const cooldownResponse = () => {
+          const cooldown = bridge.cooldownForModel(modelID)
+          if (!cooldown) return
+          const secs = Math.ceil((cooldown.until - Date.now()) / 1000)
+          return { stream: bridge.errorStream(
+            `Antigravity ACP cooldown active: ${cooldown.reason}. Try again in ${secs}s.`,
+            "circuit_open", undefined, cooldown.status,
+          ) }
         }
+        const blocked = cooldownResponse()
+        if (blocked) return blocked
 
         // A real turn is starting on this session: it is no longer an idle
         // warmed session, so drop it from the LRU pool (eviction only bounds
@@ -3029,18 +2977,8 @@ export class SessionBridgeManager {
         // The settling prompt may have tripped a pool breaker while we waited:
         // recheck AFTER the barrier (and before ensureAcpSession) so the
         // follow-up is blocked for that pool while unrelated pools proceed.
-        {
-          const postSettleCooldown = bridge.cooldownForModel(modelID)
-          if (postSettleCooldown) {
-            const secs = Math.ceil((postSettleCooldown.until - Date.now()) / 1000)
-            return {
-              stream: bridge.createImmediateTextStream(
-                `Antigravity ACP cooldown active (${secs}s remaining) after upstream API error (${postSettleCooldown.reason}) to protect your account from retry loops.`,
-                "circuit_open",
-              ),
-            }
-          }
-        }
+        const postSettleCooldown = cooldownResponse()
+        if (postSettleCooldown) return postSettleCooldown
 
         // T3-Code-style create_with_handoff (v0.2.0): never hit a thread lock.
         // Normal ACP-to-ACP flow (no unseen non-ACP turns) uses the raw thin
@@ -3052,13 +2990,14 @@ export class SessionBridgeManager {
           await bridge.softResetForHandoff(sessionID)
         }
 
-        // A failed resume ends the turn with a status message: a rejected stream would be retried by OpenCode Core.
         const resumeFailedResponse = (err: unknown) => {
           if (!(err instanceof AcpResumeFailedError)) return undefined
           const msg = `Could not resume the Antigravity session: ${err.message}. Send another message to try again, or run /agy-reset to start a fresh session.`
+          const bucket = err.cause instanceof Error && breakerBucket(err.cause, modelID)
+          if (bucket) bridge.tripCircuitBreaker(bucket)
           s.lastError = msg
           bridge.notifyChanged(sessionID)
-          return { stream: bridge.createImmediateTextStream(msg, "resume_failed") }
+          return { stream: bridge.errorStream(msg, "resume_failed", undefined, bucket ? (bucket === "global" ? 403 : 429) : undefined) }
         }
 
         let ensured: { proc: AcpProcess; acpSessionId: string; freshSession: boolean }
@@ -3067,7 +3006,7 @@ export class SessionBridgeManager {
         } catch (err) {
           if (err instanceof PluginDisposedError || bridge.disposed) {
             return {
-              stream: bridge.createImmediateTextStream(
+              stream: bridge.errorStream(
                 "Antigravity ACP plugin was disabled or reloaded. Send a new message to continue.",
                 "plugin_disposed",
               ),
@@ -3078,7 +3017,7 @@ export class SessionBridgeManager {
             s.lastError = msg
             bridge.notifyChanged(sessionID)
             return {
-              stream: bridge.createImmediateTextStream(msg, "agy_unavailable"),
+              stream: bridge.errorStream(msg, "agy_unavailable"),
             }
           }
           const failed = resumeFailedResponse(err)
@@ -3115,7 +3054,7 @@ export class SessionBridgeManager {
             const message = `Could not select Antigravity model ${target.acpModelId}: ${err instanceof Error ? err.message : String(err)}`
             s.lastError = message
             bridge.notifyChanged(sessionID)
-            return { stream: bridge.createImmediateTextStream(message, "model_selection_failed", priorUsage) }
+            return { stream: bridge.errorStream(message, "model_selection_failed", priorUsage) }
           }
         }
         const failure = await applyModelTarget()
@@ -3254,9 +3193,7 @@ export class SessionBridgeManager {
                 // the retry still carries the preamble.
                 s.pendingPreambleSessionId = consumedPreambleSessionId
               }
-              turn.promptSettled = true
               const error = err instanceof Error ? err : new Error(String(err))
-              turn.promptError = error
 
               const bucket = breakerBucket(error, s.lastModelId ?? modelID)
               if (bucket) {
@@ -3274,11 +3211,12 @@ export class SessionBridgeManager {
                   s.lastModeApplied = undefined
                   s.settlingPrompt = undefined
                   proc.killImmediate()
-                  bridge.finishTurnCleanStop(
+                  bridge.failTurn(
                     s,
                     turn,
-                    `Antigravity ACP halted immediately after upstream API error to prevent retry loops:\n${error.message}`,
+                    `Antigravity access denied. Check your agy sign-in and permissions. ${error.message}`,
                     "api_error_halted",
+                    403,
                   )
                 } else {
                   // Model-pool quota: trip only this turn's bucket; keep the
@@ -3287,11 +3225,12 @@ export class SessionBridgeManager {
                   if (!proc.isClosed) {
                     proc.notifyCancel(acpSessionId)
                   }
-                  bridge.finishTurnCleanStop(
+                  bridge.failTurn(
                     s,
                     turn,
-                    `Antigravity ACP halted this turn on a quota error (60s cooldown for this model pool — other pools are unaffected, switch models to continue immediately):\n${error.message}`,
+                    `Antigravity quota exhausted. Wait 60 seconds or switch model pools. ${error.message}`,
                     "quota_cooldown",
+                    429,
                   )
                 }
                 bridge.notifyChanged(sessionID)
@@ -3299,32 +3238,8 @@ export class SessionBridgeManager {
               }
 
               if (outstanding > 1 && !proc.isClosed) proc.notifyCancel(acpSessionId)
-              if (turn.flushTimer) {
-                clearTimeout(turn.flushTimer)
-                turn.flushTimer = undefined
-              }
-              bridge.clearMcpWrapperWatchdog(turn)
-              for (const c of turn.pendingMcpCalls.values()) {
-                if (!c.resolved) {
-                  c.resolved = true
-                  try {
-                    c.abortCleanup?.()
-                  } catch {}
-                  c.abortCleanup = undefined
-                  c.resolve({ content: [{ type: "text", text: error.message }], isError: true })
-                } else {
-                  try {
-                    c.abortCleanup?.()
-                  } catch {}
-                  c.abortCleanup = undefined
-                }
-              }
-              turn.pendingMcpCalls.clear()
-              turn.dispatchedCallIds.clear()
-
               s.lastError = error.message
-              bridge.finishControllerWithError(turn, error)
-              if (s.activeTurn === turn) s.activeTurn = undefined
+              bridge.failTurn(s, turn, error.message, "prompt_failed")
               bridge.notifyChanged(sessionID)
             })
         }

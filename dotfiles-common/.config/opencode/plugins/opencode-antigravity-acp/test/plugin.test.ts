@@ -555,7 +555,7 @@ describe("SessionBridgeManager lifecycle & cached discovery", () => {
     resetSharedCatalogForTests()
   })
 
-  test("post-dispose cached LanguageModelV3 returns non-retryable plugin_disposed stop stream", async () => {
+  test("a cached model reports plugin_disposed as an error after disposal", async () => {
     const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir")
     const cachedLm = bridge.createLanguageModel("gemini-4-neon")
     expect(bridge.getState("sess-1").cooldownUntil).toBeNull()
@@ -567,9 +567,9 @@ describe("SessionBridgeManager lifecycle & cached discovery", () => {
       headers: { "x-opencode-session-id": "sess-1" },
     } as any)
     const parts = await readAllParts(res.stream)
-    expect(parts.some((p) => p.type === "error")).toBe(false)
+    expect(parts.find((p) => p.type === "error")?.error.message).toContain("disabled or reloaded")
     const finish = parts.find((p) => p.type === "finish")
-    expect(finish?.finishReason?.unified).toBe("stop")
+    expect(finish?.finishReason?.unified).toBe("error")
     expect(finish?.finishReason?.raw).toBe("plugin_disposed")
   })
 
@@ -617,7 +617,7 @@ describe("SessionBridgeManager lifecycle & cached discovery", () => {
     const midTurnParts = await streamReaderPromise
     const mcpResult = (await mcpPromise) as any
     expect(mcpResult.isError).toBe(true)
-    expect(midTurnParts.some((p) => p.type === "error")).toBe(false)
+    expect(midTurnParts.find((p) => p.type === "error")?.error.message).toContain("Plugin reloaded")
     expect(midTurnParts.find((p) => p.type === "tool-result")).toMatchObject({
       toolCallId: "native-1",
       toolName: "bash",
@@ -625,7 +625,7 @@ describe("SessionBridgeManager lifecycle & cached discovery", () => {
       isError: true,
     })
     const midFinish = midTurnParts.find((p) => p.type === "finish")
-    expect(midFinish?.finishReason?.unified).toBe("stop")
+    expect(midFinish?.finishReason?.unified).toBe("error")
     expect(midFinish?.finishReason?.raw).toBe("plugin_unloaded")
   })
 
@@ -640,12 +640,8 @@ describe("SessionBridgeManager lifecycle & cached discovery", () => {
       headers: { "x-opencode-session-id": "sess-missing" },
     } as any)
     const parts = await readAllParts(res.stream)
-    expect(parts.some((p) => p.type === "error")).toBe(false)
-    const text = parts
-      .filter((p) => p.type === "text-delta")
-      .map((p) => p.delta)
-      .join("")
-    expect(text).toContain("Antigravity CLI")
+    expect(parts.some((p) => p.type === "text-delta")).toBe(false)
+    expect(parts.find((p) => p.type === "error")?.error.message).toContain("Antigravity CLI")
     const finish = parts.find((p) => p.type === "finish")
     expect(finish?.finishReason?.raw).toBe("agy_unavailable")
     await bridge.disposeAll()
@@ -1715,7 +1711,7 @@ describe("History sanitizer & cross-model context handoff", () => {
           headers: { "x-opencode-session-id": "model", "x-opencode-variant": "high" },
           prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
         })
-        expect((await send()).finishReason.raw).toBe("model_selection_failed")
+        await expect(send()).rejects.toThrow("Could not select Antigravity model")
         expect(bridge.getState("model").lastError).toContain("gemini-4-neon-high")
         expect(prompts).toBe(0)
         expect(settings).toEqual(rejected === "model" ? ["model"] : ["model", "thought_level"])
@@ -1786,10 +1782,9 @@ describe("History sanitizer & cross-model context handoff", () => {
       headers: { "x-opencode-session-id": "ses-quota-1" },
     } as any)
     const parts1 = await readAllParts(res1.stream)
-    expect(parts1.some((p) => p.type === "error")).toBe(false)
-    expect(parts1.find((p) => p.type === "finish")?.finishReason?.unified).toBe("stop")
-    const text1 = parts1.filter((p) => p.type === "text-delta").map((p) => p.delta).join("")
-    expect(text1).toContain("quota")
+    expect(parts1.some((p) => p.type === "text-delta")).toBe(false)
+    expect(parts1.find((p) => p.type === "error")?.error).toMatchObject({ statusCode: 429, isRetryable: false })
+    expect(parts1.find((p) => p.type === "finish")?.finishReason?.unified).toBe("error")
     expect(factoryCalls.length).toBe(1)
 
     // Proc, session id, and storage all survive a pool-quota halt.
@@ -1875,7 +1870,7 @@ describe("History sanitizer & cross-model context handoff", () => {
       headers: { "x-opencode-session-id": "ses-fatal-1" },
     } as any)
     const parts = await readAllParts(res.stream)
-    expect(parts.some((p) => p.type === "error")).toBe(false)
+    expect(parts.find((p) => p.type === "error")?.error).toMatchObject({ statusCode: 403, isRetryable: false })
     expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("api_error_halted")
 
     // Global path kills the proc, clears the session id + storage.
@@ -2034,6 +2029,36 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
       ])
       expect(output.at(-1).finishReason.raw).toBe(rejected ? "model_selection_failed" : "end_turn")
       expect(output.at(-1).usage.inputTokens.noCache).toBe(rejected ? 10 : 15)
+      expect(bridge.getState("s").busy).toBe(false)
+    } finally {
+      await bridge.disposeAll()
+    }
+  })
+
+  test("a failure during relayed tool execution reaches the continuation without replay", async () => {
+    let fail!: (error: Error) => void
+    const proc = makeIdleFakeProc(() => new Promise((_, reject) => { fail = reject }))
+    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", undefined, { createProc: () => proc })
+    try {
+      const lm = bridge.createLanguageModel("gemini-4-neon")
+      const headers = { "x-opencode-session-id": "s" }
+      const user = { role: "user", content: [{ type: "text", text: "Run tools" }] }
+      const { stream } = await lm.doStream({ prompt: [user], headers } as any)
+      const session = (bridge as any).sessions.get("s")
+      const relay = (bridge as any).handleIncomingMcpCall("s", "execute", {}, new AbortController().signal)
+      ;(bridge as any).tryFlushToolCalls(session, session.activeTurn)
+      const { toolCallId, toolName } = (await readAllParts(stream)).find(p => p.type === "tool-call")
+      fail(new Error("connection lost"))
+      expect((await relay).isError).toBe(true)
+      const next = await lm.doStream({
+        headers, prompt: [user, { role: "tool", content: [
+          { type: "tool-result", toolCallId, toolName, output: { type: "text", value: "done" } },
+        ] }],
+      } as any)
+      const parts = await readAllParts(next.stream)
+      expect(parts.map(p => p.type)).toEqual(["stream-start", "error", "finish"])
+      expect(parts[1].error.message).toContain("connection lost")
+      expect(proc._state.prompts).toHaveLength(1)
       expect(bridge.getState("s").busy).toBe(false)
     } finally {
       await bridge.disposeAll()
@@ -2439,7 +2464,7 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
     await bridge.disposeAll()
   }, 15000)
 
-  test("finding 7: local status streams carry localStatus marker and never suppress handoff", async () => {
+  test("cooldowns return errors without writing assistant text; legacy notices still skip handoff", async () => {
     const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir")
     ;(bridge as any).tripCircuitBreaker("gemini")
     const lm = bridge.createLanguageModel("gemini-4-neon")
@@ -2449,11 +2474,8 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
     } as any)
     const parts = await readAllParts(res.stream)
     expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("circuit_open")
-    for (const p of parts) {
-      if (p.type === "text-start" || p.type === "text-end" || p.type === "finish") {
-        expect((p as any).providerMetadata?.["antigravity-acp"]?.localStatus).toBe(true)
-      }
-    }
+    expect(parts.map(p => p.type)).toEqual(["stream-start", "error", "finish"])
+    expect(parts[1].error.statusCode).toBe(429)
     await bridge.disposeAll()
     // A history containing only a localStatus-marked cooldown notice is skipped:
     // neither a foreign handoff nor an ACP checkpoint.
@@ -3317,7 +3339,7 @@ describe("Token/context window usage reporting", () => {
     await bridge.disposeAll()
   })
 
-  test("d) finishTurnCleanStop preserves lastContextUsed after interrupt/error", async () => {
+  test("an error preserves lastContextUsed", async () => {
     const { bridge } = makeUsageBridge((onUpdate) => async (sid: string) => {
       onUpdate?.(sid, { sessionUpdate: "usage_update", used: 7777 })
       throw new Error("API error (attempt 1): RESOURCE_EXHAUSTED (code 429): Individual quota reached")
@@ -3740,6 +3762,16 @@ describe("Auxiliary session hooks, fallback title, parameterized data: URIs", ()
   }
 
   const unscoped = (regs: Reg[], name: string) => regs.filter((r) => r.name === name && !r.opts)
+
+  test("retry suppression is scoped to ACP", async () => {
+    await withPluginHooks(async (regs) => {
+      const hooks = regs.filter(r => r.name === "retry")
+      expect(hooks.map(r => r.opts)).toEqual([{ providerID: ACP_PROVIDER_ID }])
+      const input = { decision: { retry: true, delay: 1000 } }
+      await Effect.runPromise(hooks[0].fn(input))
+      expect(input.decision).toEqual({ retry: false })
+    })
+  })
 
   const acpTurn = () => ({
     role: "assistant",
@@ -4167,9 +4199,11 @@ describe("session/resume results and errors, cached catalog on empty discovery",
       const { bridge, store, calls, turn } = makeResumeBridge(async () => {
         throw makeErr()
       })
-      // A rejected stream would make OpenCode Core retry the model call (up to 10 times), so the failure is a local status message.
       const parts = await turn()
-      const text = parts.filter((p) => p.type === "text-delta").map((p) => p.delta).join("")
+      expect(parts.some((p) => p.type === "text-delta")).toBe(false)
+      const error = parts.find((p) => p.type === "error")?.error
+      if (label === "structured quota error") expect(error.statusCode).toBe(429)
+      const text = error.message
       expect(text).toContain("Could not resume the Antigravity session")
       expect(text).toContain("/agy-reset")
       expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("resume_failed")
@@ -4181,7 +4215,7 @@ describe("session/resume results and errors, cached catalog on empty discovery",
     })
   }
 
-  test("a resume failure on the stale-install retry also ends the turn with a local status message", async () => {
+  test("a resume failure on the stale-install retry also ends the turn with an error", async () => {
     let reset = false
     const { bridge, store, calls, turn } = makeResumeBridge(
       async () => {
