@@ -2,10 +2,6 @@
   "favorites": [
     {
       "provider": "claudeAgent",
-      "model": "claude-opus-5-5"
-    },
-    {
-      "provider": "claudeAgent",
       "model": "claude-fable-5-2"
     },
     {
@@ -19,6 +15,10 @@
     {
       "provider": "codex",
       "model": "gpt-6.3-astra"
+    },
+    {
+      "provider": "claudeAgent",
+      "model": "claude-opus-5-6"
     }
   ],
   "providerModelPreferences": {
@@ -74,13 +74,7 @@
   },
   "fallbackModelSelection": {
     "instanceId": "claudeAgent",
-    "model": "claude-opus-5-5",
-    "options": [
-      {
-        "id": "effort",
-        "value": "medium"
-      }
-    ]
+    "model": "claude-opus-5-6"
   },
   "defaultRuntimeMode": "auto",
   "projectSettingsFolded": true,
@@ -88,8 +82,9 @@
   "githubStarPromptDismissed": true,
   "idleCompaction": "off",
   "autoResumeLimitedThreads": true,
+  "promptSuggestionsEnabled": false,
   "sidebarAutoSettleOnMerge": false,
-  "defaultThreadEnvMode": "worktree",
+  "defaultThreadEnvMode": "local",
   "textGenerationModelSelection": {
     "instanceId": "claudeAgent",
     "model": "claude-haiku-5-5",
