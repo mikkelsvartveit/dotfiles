@@ -41,6 +41,8 @@ import {
 
 const bridgeEnv = [
   "ANTIGRAVITY_ACP_NATIVE_TOOLS",
+  "ANTIGRAVITY_ACP_DEBUG_CACHE",
+  "ANTIGRAVITY_ACP_DEBUG_CACHE_FILE",
   "ANTIGRAVITY_ACP_DEBUG_TOOLS",
   "ANTIGRAVITY_ACP_DEBUG_TOOLS_FILE",
   "ANTIGRAVITY_ACP_PREAMBLE",
@@ -2900,6 +2902,46 @@ describe("Token/context window usage reporting", () => {
     })
     return { bridge, getOnUpdate: () => onUpdateRef }
   }
+
+  test("cache diagnostics group prompts and resets without recording chat text or inferred counts", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-cache-"))
+    const file = path.join(dir, "cache.jsonl")
+    process.env.ANTIGRAVITY_ACP_DEBUG_CACHE_FILE = file
+    const { bridge } = makeUsageBridge((onUpdate) => async (sid) => {
+      onUpdate(sid, { sessionUpdate: "usage_update", used: 4000 })
+      onUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "private answer" } })
+      return { stopReason: "end_turn", usage: { input_tokens: 15, cachedReadTokens: 0, extra: "private metadata" } }
+    })
+    const lm = bridge.createLanguageModel("gemini-4-neon")
+    const send = (kind = "primary") => lm.doGenerate({
+      headers: { "x-opencode-session-id": "private session", "x-opencode-request-kind": kind },
+      prompt: [{ role: "user", content: [{ type: "text", text: "private question" }] }],
+    })
+    try {
+      await send()
+      expect(fs.existsSync(file)).toBe(false)
+      process.env.ANTIGRAVITY_ACP_DEBUG_CACHE = "1"
+      await send()
+      await send("generate")
+      bridge.updateContextSnapshot("private session", {
+        systemText: "", agent: "build", tools: { execute: { description: "private tool", input: {} } },
+      })
+      await send()
+      await bridge.resetSession("private session")
+      const raw = fs.readFileSync(file, "utf8")
+      expect(raw).not.toContain("private")
+      const entries = raw.trim().split("\n").map(line => JSON.parse(line))
+      expect(entries.map(e => e.event)).toEqual(["primary", "generate", "tools-changed", "primary", "reset"])
+      expect(new Set(entries.map(e => e.session)).size).toBe(1)
+      expect(entries[0].session).toMatch(/^[a-f0-9]{12}$/)
+      expect(entries[0].tokens).toEqual({ noCache: 15, cacheRead: 0, cacheWrite: null })
+      expect(entries[1].tokens).toEqual(entries[0].tokens)
+      if (process.platform !== "win32") expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    } finally {
+      await bridge.disposeAll()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
 
   test("a) session/prompt usage wins over usage_update (used:0 and used=input+output)", async () => {
     const fullUsage = {

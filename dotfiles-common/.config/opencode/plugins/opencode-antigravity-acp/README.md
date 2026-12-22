@@ -157,6 +157,12 @@ The preamble is a separate text block at the start of the first prompt to a new 
 
 The rendered text goes to the model, including any substituted values. Include only information you intend to share. See the [generic example](https://github.com/system1970/opencode-antigravity-acp/blob/main/examples/antigravity-acp-preamble.example.md).
 
+## Checking prompt cache usage
+
+Set `ANTIGRAVITY_ACP_DEBUG_CACHE=1` in the OpenCode server environment to write `antigravity-acp-cache.jsonl` in the OS temporary directory. Each entry has a timestamp, a short hash of the OpenCode session ID, and an event. The log excludes prompts, answers, tool contents, and raw session IDs.
+
+Compare `tokens.noCache` (uncached input), `tokens.cacheRead`, and `tokens.cacheWrite` across `primary` turns. A `null` count means `agy` omitted it. `handoff` marks a primary prompt built with conversation history. `generate` (including `/btw`), `compaction`, and `title` run separately. Look for `tools-changed`, `resume-fallback`, or reset events around unexpected handoffs. Session reuse alone does not guarantee an upstream cache hit.
+
 ## Debugging tool shapes
 
 Set `ANTIGRAVITY_ACP_DEBUG_TOOLS=1` to log native tool shapes as JSON Lines. The bridge attempts one write per exact `agy` name/kind pair per plugin process and prints one warning to stderr when logging is enabled. Logged values are redacted (home directory path → `~`, email addresses → `<email>`, and token-like strings → `<redacted>`) before individual strings are truncated to 300 characters. Logging is off unless explicitly enabled; the output path alone does not enable it.
@@ -172,6 +178,8 @@ Set these in the environment of the process that loads the plugin.
 | `ANTIGRAVITY_ACP_NATIVE_TOOLS` | On by default; `off` restores `acp_<name>` and raw inputs. |
 | `ANTIGRAVITY_ACP_PREAMBLE` | `off` disables the preamble, even if a file is configured. Otherwise a populated file is required. |
 | `ANTIGRAVITY_ACP_PREAMBLE_FILE` | Overrides `~/.config/opencode/antigravity-acp-preamble.md`. |
+| `ANTIGRAVITY_ACP_DEBUG_CACHE` | Only `1` enables cache diagnostics. |
+| `ANTIGRAVITY_ACP_DEBUG_CACHE_FILE` | Overrides the cache diagnostics file path. |
 | `ANTIGRAVITY_ACP_DEBUG_TOOLS` | Only `1` enables logging. |
 | `ANTIGRAVITY_ACP_DEBUG_TOOLS_FILE` | Overrides `antigravity-acp-toolcalls.jsonl` in the OS temporary directory. |
 

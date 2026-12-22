@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { appendFileSync, closeSync, constants as fsConstants, fstatSync, openSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
@@ -57,26 +58,53 @@ export function logNativeTool(name: string, kind: string | undefined, rawInput: 
     const entry = JSON.stringify(redacted,
       (_key, value) => typeof value === "string" ? value.slice(0, 300) : value)
     const file = process.env.ANTIGRAVITY_ACP_DEBUG_TOOLS_FILE || join(tmpdir(), "antigravity-acp-toolcalls.jsonl")
-    const fd = openSync(file,
-      fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT |
-        fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK, 0o600)
-    try {
-      const stat = fstatSync(fd)
-      // process.getuid() is undefined on win32, so the uid/mode checks would
-      // always fail there: skip them on Windows, keep isFile and nlink.
-      const ownedByUs = process.platform === "win32"
-        || (stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0)
-      if (stat.isFile() && ownedByUs && stat.nlink === 1) {
-        if (!warnedDebugLog) {
-          warnedDebugLog = true
-          console.warn(`antigravity-acp: tool debug log enabled -> ${file}; it may contain command and file snippets`)
-        }
-        appendFileSync(fd, `${entry}\n`)
-      }
-    } finally {
-      closeSync(fd)
-    }
+    appendPrivateLine(file, entry, true)
   } catch {
     // Diagnostics must not interrupt the tool stream.
+  }
+}
+
+type CacheEvent =
+  | "new" | "resumed" | "resume-fallback" | "tools-changed" | "reset" | "handoff-reset" | "timeout-reset"
+  | "primary" | "handoff" | "generate" | "compaction" | "title"
+
+export function logCache(sessionID: string, event: CacheEvent, counts?: {
+  noCache?: number
+  cacheRead?: number
+  cacheWrite?: number
+}): void {
+  if (process.env.ANTIGRAVITY_ACP_DEBUG_CACHE !== "1") return
+  try {
+    const file = process.env.ANTIGRAVITY_ACP_DEBUG_CACHE_FILE || join(tmpdir(), "antigravity-acp-cache.jsonl")
+    const session = createHash("sha256").update(sessionID).digest("hex").slice(0, 12)
+    const tokens = counts && {
+      noCache: counts.noCache ?? null,
+      cacheRead: counts.cacheRead ?? null,
+      cacheWrite: counts.cacheWrite ?? null,
+    }
+    appendPrivateLine(file, JSON.stringify({ time: Date.now(), session, event, tokens }), false)
+  } catch {
+    // Cache diagnostics are best effort.
+  }
+}
+
+function appendPrivateLine(file: string, entry: string, warnAboutTools: boolean): void {
+  const fd = openSync(file,
+    fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT |
+      fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK, 0o600)
+  try {
+    const stat = fstatSync(fd)
+    // Windows has no getuid; still require a regular file with one link.
+    const ownedByUs = process.platform === "win32"
+      || (stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0)
+    if (stat.isFile() && ownedByUs && stat.nlink === 1) {
+      if (warnAboutTools && !warnedDebugLog) {
+        warnedDebugLog = true
+        console.warn(`antigravity-acp: tool debug log enabled -> ${file}; it may contain command and file snippets`)
+      }
+      appendFileSync(fd, `${entry}\n`)
+    }
+  } finally {
+    closeSync(fd)
   }
 }

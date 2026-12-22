@@ -26,7 +26,7 @@ import {
   type AcpPromptResult,
   type AcpSessionUpdate,
 } from "./acp-client.js"
-import { logNativeTool } from "./debug-tools-log.js"
+import { logCache, logNativeTool } from "./debug-tools-log.js"
 import {
   ACP_PROVIDER_ID,
   buildTextOnlyHandoffPromptBlocks,
@@ -385,19 +385,26 @@ function catalogSignature(models: readonly AcpDiscoveredModel[]): string {
   return JSON.stringify(models.map((m) => [m.id, m.name, m.family, m.defaultAcpModelId, m.variants]))
 }
 
+const asNum = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) ? v : undefined
+
+// Keep the reported counts separate from context-size estimates.
+function reportedInput(r: AcpPromptResult["usage"]) {
+  return {
+    noCache: asNum(r?.inputTokens) ?? asNum(r?.input_tokens),
+    cacheRead: asNum(r?.cachedReadTokens) ?? asNum(r?.cached_read_tokens),
+    cacheWrite: asNum(r?.cachedWriteTokens) ?? asNum(r?.cached_write_tokens),
+  }
+}
+
 function buildUsage(
-  raw?: AcpPromptResult["usage"],
+  r?: AcpPromptResult["usage"],
   activeContextUsed?: number,
 ): LanguageModelV3Usage {
-  const r = raw as (NonNullable<AcpPromptResult["usage"]> & Record<string, unknown>) | undefined
-  const asNum = (v: unknown): number | undefined =>
-    typeof v === "number" && Number.isFinite(v) ? v : undefined
   // ACP reports inputTokens as non-cached input only; cached tokens are separate.
-  const rawInputNoCache = asNum(r?.inputTokens) ?? asNum(r?.input_tokens)
+  const { noCache: rawInputNoCache, cacheRead: rawCacheRead, cacheWrite: rawCacheWrite } = reportedInput(r)
   const rawOutput = asNum(r?.outputTokens) ?? asNum(r?.output_tokens)
   const rawTotal = asNum(r?.totalTokens) ?? asNum(r?.total_tokens)
-  const rawCacheRead = asNum(r?.cachedReadTokens) ?? asNum(r?.cached_read_tokens)
-  const rawCacheWrite = asNum(r?.cachedWriteTokens) ?? asNum(r?.cached_write_tokens)
   const reasoning = asNum(r?.thoughtTokens) ?? asNum(r?.thought_tokens)
   const derivedInputFromTotal =
     rawTotal !== undefined && rawOutput !== undefined
@@ -1014,6 +1021,7 @@ export class SessionBridgeManager {
   async resetSession(sessionID: string): Promise<SessionPublicState> {
     const s = this.sessions.get(sessionID)
     if (s) {
+      logCache(sessionID, "reset")
       // Publish a completion barrier BEFORE doing anything async: joiners in
       // ensureAcpSession (and its stale-start retry) await this lock, so a
       // replacement session never reads storage or spawns until our cleanup —
@@ -1105,6 +1113,7 @@ export class SessionBridgeManager {
   async softResetForHandoff(sessionID: string): Promise<SessionPublicState> {
     const s = this.sessions.get(sessionID)
     if (s) {
+      logCache(sessionID, "handoff-reset")
       let releaseReset!: () => void
       const resetGate = new Promise<void>((r) => {
         releaseReset = r
@@ -1454,6 +1463,7 @@ export class SessionBridgeManager {
         // ACP session on the SAME proc (no extra spawn) with the correct tools.
         // freshSession=true arms the plain-text handoff so history is preserved.
         if (s.acpToolsSignature !== undefined && s.acpToolsSignature !== acpToolsSignatureFor(s)) {
+          logCache(s.sessionID, "tools-changed")
           const proc = s.proc
           const staleId = s.acpSessionId
           try {
@@ -1666,6 +1676,7 @@ export class SessionBridgeManager {
         }
         s.proc = proc
         s.acpSessionId = resumedSessionId ?? String(res.sessionId)
+        logCache(s.sessionID, resumedSessionId ? "resumed" : storedId ? "resume-fallback" : "new")
         if (!freshSession && deliveredPreambleId === undefined) {
           // Pre-upgrade resume: sessions stored before the preamble marker
           // existed have an id but no marker, and already own history — treat
@@ -2574,7 +2585,13 @@ export class SessionBridgeManager {
 
   // OpenCode uses the primary session ID for /btw and background summaries.
   // These calls must never join its tool loop, consume a warm spare or persist a session ID.
-  private oneShotStream(sessionID: string, modelID: string, variant: string | undefined, options: LanguageModelV3CallOptions) {
+  private oneShotStream(
+    sessionID: string,
+    modelID: string,
+    variant: string | undefined,
+    kind: "generate" | "compaction" | "title",
+    options: LanguageModelV3CallOptions,
+  ) {
     const cwd = this.sessions.get(sessionID)?.cwd ?? this.defaultCwd
     const signal = options.abortSignal
     let proc: AcpProcess | undefined
@@ -2626,6 +2643,7 @@ export class SessionBridgeManager {
           const blocks = buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: Infinity })
           blocks.unshift({ type: "text", text: "Answer from the supplied conversation only. Do not use tools or take actions." })
           const result = await proc.prompt(sessionId, blocks, { signal })
+          logCache(sessionID, kind, reportedInput(result.usage))
           if (stopped || !started) throw new Error("Antigravity returned no one-shot answer")
           controller.enqueue({ type: "text-end", id: "answer" })
           controller.enqueue({
@@ -2701,7 +2719,7 @@ export class SessionBridgeManager {
         const variant = String(hdrs["x-opencode-variant"] ?? "") || undefined
         const kind = hdrs["x-opencode-request-kind"]
         if (kind === "generate" || kind === "compaction" || kind === "title") {
-          return { stream: bridge.oneShotStream(sessionID, modelID, variant, options) }
+          return { stream: bridge.oneShotStream(sessionID, modelID, variant, kind, options) }
         }
         const s = bridge.getOrCreateSession(sessionID)
 
@@ -2833,6 +2851,7 @@ export class SessionBridgeManager {
               s.startGeneration === settlingGeneration &&
               s.settlingPrompt === settling
             ) {
+              logCache(sessionID, "timeout-reset")
               bridge.intentionallyDisposed.add(settlingProc)
               bridge.activeProcs.delete(settlingProc)
               s.proc = undefined
@@ -2992,10 +3011,10 @@ export class SessionBridgeManager {
           await bridge.runStorageSet(sessionID, acpSessionId)
         }
         options.abortSignal?.throwIfAborted()
-        const promptBlocks =
-          needsHandoff || (hadFreshStart && nonSystemTurnCount > 1)
-            ? buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: 16_000 })
-            : buildThinAcpPromptBlocks(options.prompt)
+        const handoff = needsHandoff || (hadFreshStart && nonSystemTurnCount > 1)
+        const promptBlocks = handoff
+          ? buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: 16_000 })
+          : buildThinAcpPromptBlocks(options.prompt)
 
         const turn: ActiveTurn = {
           bufferedParts: [],
@@ -3038,6 +3057,7 @@ export class SessionBridgeManager {
           pending
             .then((res) => {
               if (bridge.disposed) return
+              logCache(sessionID, handoff ? "handoff" : "primary", reportedInput(res.usage))
               if (consumedPreambleSessionId !== undefined) {
                 // Fire-and-forget like before: settling has happened, and an
                 // await here would delay turn teardown by storage round-trips.
