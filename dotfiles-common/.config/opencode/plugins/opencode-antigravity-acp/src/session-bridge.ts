@@ -28,7 +28,6 @@ import {
 import { logNativeTool } from "./debug-tools-log.js"
 import {
   ACP_PROVIDER_ID,
-  API_ERROR_ABORT_PATTERN,
   buildTextOnlyHandoffPromptBlocks,
   buildThinAcpPromptBlocks,
   extractToolResultsFromPrompt,
@@ -160,7 +159,6 @@ interface ActiveTurn {
   flushTimer?: ReturnType<typeof setTimeout>
   mcpWrapperWatchdog?: ReturnType<typeof setTimeout>
   promptSettled: boolean
-  abortedOnApiError?: boolean
   promptResult?: AcpPromptResult
   promptError?: Error
 }
@@ -341,12 +339,15 @@ export function quotaBucketForModel(modelID: string): QuotaBucket {
   return "other"
 }
 
-/**
- * Fatal/auth-level errors trip the "global" cooldown (all models blocked).
- * Everything else reaching the breaker is pool quota exhaustion.
- */
-function isGlobalBreakerError(message: string): boolean {
-  return /\(code 403\)|PERMISSION_DENIED/i.test(message)
+// Only classify failed requests. A model can quote any diagnostic in its answer.
+function breakerBucket(error: Error, modelID: string): CooldownBucket | undefined {
+  const { acpData, acpCode } = error as Error & { acpData?: { status?: string }; acpCode?: number }
+  if (acpData?.status === "PERMISSION_DENIED" || acpCode === 403 || /\(code 403\)|PERMISSION_DENIED/i.test(error.message)) {
+    return "global"
+  }
+  if (isStructuredQuotaError(error) || acpCode === 429 || /RESOURCE_EXHAUSTED|Individual quota reached|\(code 429\)/i.test(error.message)) {
+    return quotaBucketForModel(modelID)
+  }
 }
 
 let sharedCatalog: readonly AcpDiscoveredModel[] | undefined
@@ -706,13 +707,13 @@ export class SessionBridgeManager {
         }
         const applyRecord = (bucket: CooldownBucket, val: unknown) => {
           if (val && typeof val === "object") {
-            const { until, reason } = val as { readonly until?: unknown; readonly reason?: unknown }
+            const { until } = val as { readonly until?: unknown }
             if (typeof until === "number" && until > Date.now()) {
               const cur = this.cooldownsByBucket.get(bucket)
               if (!cur || until > cur.until) {
                 this.cooldownsByBucket.set(bucket, {
                   until,
-                  reason: typeof reason === "string" ? reason : "upstream error",
+                  reason: bucket === "global" ? "access denied" : "quota exhausted",
                 })
               }
             }
@@ -739,14 +740,14 @@ export class SessionBridgeManager {
   }
 
   private tripCircuitBreaker(
-    reason: string,
     bucket: CooldownBucket = "global",
   ): { until: number; reason: string } {
     const until = Date.now() + 60_000
-    const trimmed = reason.trim().slice(0, 180)
-    this.cooldownsByBucket.set(bucket, { until, reason: trimmed })
-    this.persistCooldownForBucket(bucket, until, trimmed)
-    return { until, reason: trimmed }
+    // Cooldowns are shared across sessions. Never persist or replay raw error text.
+    const reason = bucket === "global" ? "access denied" : "quota exhausted"
+    this.cooldownsByBucket.set(bucket, { until, reason })
+    this.persistCooldownForBucket(bucket, until, reason)
+    return { until, reason }
   }
 
   /** Effective cooldown for a model: the global breaker wins, else its quota pool. */
@@ -2301,7 +2302,7 @@ export class SessionBridgeManager {
     }
 
     const turn = s.activeTurn
-    if (!turn || turn.abortedOnApiError) return
+    if (!turn) return
 
     if (kind === "agent_thought_chunk") {
       const text = (update.content as any)?.text
@@ -2334,58 +2335,6 @@ export class SessionBridgeManager {
     if (kind === "agent_message_chunk") {
       const text = (update.content as any)?.text
       if (typeof text !== "string" || text.length === 0) return
-
-      if (API_ERROR_ABORT_PATTERN.test(text)) {
-        turn.abortedOnApiError = true
-        if (isGlobalBreakerError(text)) {
-          // Fatal/auth-level: trip the global breaker and tear the session down.
-          const rec = this.tripCircuitBreaker(text, "global")
-          s.lastError = rec.reason
-          void this.runStorageRemove(s.sessionID)
-
-          const proc = s.proc
-          const sid = s.acpSessionId
-          s.proc = undefined
-          s.acpSessionId = undefined
-          s.lastModelId = undefined
-          s.lastModeApplied = undefined
-          s.settlingPrompt = undefined
-          if (proc) {
-            this.intentionallyDisposed.add(proc)
-            this.activeProcs.delete(proc)
-            if (!proc.isClosed) {
-              if (sid) proc.notifyCancel(sid)
-              proc.killImmediate()
-            }
-          }
-
-          this.finishTurnCleanStop(
-            s,
-            turn,
-            `Antigravity ACP halted immediately after 1st upstream error to prevent retry loops:\n${text.trim()}`,
-            "api_error_halted",
-          )
-        } else {
-          // Model-pool quota: trip only this model's bucket and keep the live
-          // session intact (proc, acpSessionId, and storage all preserved) so
-          // switching to a healthy model in another pool resumes seamlessly.
-          const bucket = quotaBucketForModel(s.lastModelId ?? "")
-          const rec = this.tripCircuitBreaker(text, bucket)
-          s.lastError = rec.reason
-          if (s.proc && !s.proc.isClosed && s.acpSessionId) {
-            s.proc.notifyCancel(s.acpSessionId)
-          }
-
-          this.finishTurnCleanStop(
-            s,
-            turn,
-            `Antigravity ACP halted this turn on a ${bucket} quota error (60s cooldown for ${bucket} models — other model pools are unaffected, switch models to continue immediately):\n${text.trim()}`,
-            "quota_cooldown",
-          )
-        }
-        this.notifyChanged(s.sessionID)
-        return
-      }
 
       if (turn.openReasoningId) {
         const rid = turn.openReasoningId
@@ -3034,7 +2983,7 @@ export class SessionBridgeManager {
           s.settlingPrompt = tracked
           pending
             .then((res) => {
-              if (turn.abortedOnApiError || bridge.disposed) return
+              if (bridge.disposed) return
               if (consumedPreambleSessionId !== undefined) {
                 // Fire-and-forget like before: settling has happened, and an
                 // await here would delay turn teardown by storage round-trips.
@@ -3067,7 +3016,7 @@ export class SessionBridgeManager {
               }
             })
             .catch((err) => {
-              if (turn.abortedOnApiError || bridge.disposed) return
+              if (bridge.disposed) return
               if (consumedPreambleSessionId !== undefined && s.acpSessionId === consumedPreambleSessionId) {
                 // The first prompt never settled on a live session: re-arm so
                 // the retry still carries the preamble.
@@ -3077,12 +3026,11 @@ export class SessionBridgeManager {
               const error = err instanceof Error ? err : new Error(String(err))
               turn.promptError = error
 
-              if (API_ERROR_ABORT_PATTERN.test(error.message)) {
-                turn.abortedOnApiError = true
-                if (isGlobalBreakerError(error.message)) {
+              const bucket = breakerBucket(error, s.lastModelId ?? modelID)
+              if (bucket) {
+                s.lastError = bridge.tripCircuitBreaker(bucket).reason
+                if (bucket === "global") {
                   // Fatal/auth-level: trip the global breaker and tear the session down.
-                  const rec = bridge.tripCircuitBreaker(error.message, "global")
-                  s.lastError = rec.reason
                   void bridge.runStorageRemove(sessionID)
                   bridge.intentionallyDisposed.add(proc)
                   bridge.activeProcs.delete(proc)
@@ -3104,11 +3052,6 @@ export class SessionBridgeManager {
                   // Model-pool quota: trip only this turn's bucket; keep the
                   // live proc, session id, and storage so a healthy pool
                   // resumes the same session seamlessly.
-                  const rec = bridge.tripCircuitBreaker(
-                    error.message,
-                    quotaBucketForModel(s.lastModelId ?? modelID),
-                  )
-                  s.lastError = rec.reason
                   if (!proc.isClosed) {
                     proc.notifyCancel(acpSessionId)
                   }

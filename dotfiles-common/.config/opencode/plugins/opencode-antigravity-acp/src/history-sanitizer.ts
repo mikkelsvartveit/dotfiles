@@ -8,9 +8,6 @@ export const ACP_PROVIDER_ID = "antigravity-acp"
 
 export const UNSAFE_INTERNAL_SIGNATURE = /\bsession_move\b|tools\.opencode\./i
 
-export const API_ERROR_ABORT_PATTERN =
-  /API error \(attempt \d+\)|RESOURCE_EXHAUSTED|Individual quota reached|\(code 429\)|\(code 403\)|PERMISSION_DENIED/i
-
 const ALLOWED_INSTRUCTION_KEYS = new Set([
   "core/instructions",
   "core/skill-guidance",
@@ -780,10 +777,7 @@ export function isSyntheticRestartAfterError(prompt: LanguageModelV3Prompt): boo
       )
       .map((p) => p.text)
       .join("\n")
-    return (
-      assistantText.includes("Antigravity ACP halted") ||
-      API_ERROR_ABORT_PATTERN.test(assistantText)
-    )
+    return /^Antigravity ACP halted (?:immediately|this turn)\b/m.test(assistantText)
   }
 
   return false

@@ -18,7 +18,6 @@ import {
 } from "../src/acp-client.js"
 import {
   ACP_PROVIDER_ID,
-  API_ERROR_ABORT_PATTERN,
   TEXT_ONLY_HANDOFF_HEADER,
   UNSAFE_INTERNAL_SIGNATURE,
   buildTextOnlyHandoffPromptBlocks,
@@ -272,6 +271,17 @@ describe("SessionBridgeManager native ACP tool results", () => {
       await bridge.disposeAll()
     }
   }
+
+  test("assistant text quoting API errors never trips the breaker or suppresses resume", async () => {
+    const text = "API error (attempt 1): PERMISSION_DENIED (code 403) or RESOURCE_EXHAUSTED (code 429)"
+    const parts = await streamToolUpdates([{ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }])
+    expect(parts.find((part) => part.type === "text-delta").delta).toBe(text)
+    expect(parts.at(-1).finishReason.raw).toBe("end_turn")
+    expect(isSyntheticRestartAfterError([
+      { role: "assistant", content: [{ type: "text", text }] },
+      { role: "user", content: [{ type: "text", text: "The server restarted while you were working." }] },
+    ])).toBe(false)
+  })
 
   test("keeps the announced tool name on terminal updates with an omitted or changed name", async () => {
     const parts = await streamToolUpdates([
@@ -549,7 +559,7 @@ describe("SessionBridgeManager lifecycle & cached discovery", () => {
 
   test("exposes cooldownUntil when circuit breaker is tripped", async () => {
     const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir")
-    ;(bridge as any).tripCircuitBreaker("RESOURCE_EXHAUSTED (code 429)")
+    ;(bridge as any).tripCircuitBreaker("global")
     const st = bridge.getState("s3")
     expect(typeof st.cooldownUntil).toBe("number")
     expect(st.cooldownUntil!).toBeGreaterThan(Date.now())
@@ -705,10 +715,6 @@ describe("History sanitizer & cross-model context handoff", () => {
     expect(stripUnsafeInternalLines("keep\ntools.opencode.session_move()\nsession_move\nok")).toBe(
       "keep\nok",
     )
-    expect(API_ERROR_ABORT_PATTERN.test("⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429)")).toBe(
-      true,
-    )
-    expect(API_ERROR_ABORT_PATTERN.test("Normal response chunk")).toBe(false)
   })
 
   test("thin prompt blocks send ONLY the raw latest human prompt (zero replay)", () => {
@@ -1429,7 +1435,7 @@ describe("History sanitizer & cross-model context handoff", () => {
         throw new Error("must not spawn during cooldown")
       },
     })
-    ;(bridge as any).tripCircuitBreaker("RESOURCE_EXHAUSTED (code 429)")
+    ;(bridge as any).tripCircuitBreaker("global")
     expect(bridge.isCircuitOpen()).toBe(true)
     await bridge.warmSession("ses-cool-1")
     await bridge.warmSession("")
@@ -1672,7 +1678,7 @@ describe("History sanitizer & cross-model context handoff", () => {
           state.closed = true
         },
         prompt: async () => {
-          throw new Error("API error (attempt 1): PERMISSION_DENIED (code 403): access denied")
+          throw Object.assign(new Error("private details"), { acpData: { status: "PERMISSION_DENIED" } })
         },
         dispose: async () => {
           state.disposed = true
@@ -1706,9 +1712,10 @@ describe("History sanitizer & cross-model context handoff", () => {
     // Global cooldown blocks every pool — the turn never reaches prompt.
     const resBlocked = await bridge.createLanguageModel("claude-opus-5-5").doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "hello again" }] }],
-      headers: { "x-opencode-session-id": "ses-fatal-1" },
+      headers: { "x-opencode-session-id": "other-session" },
     } as any)
     const blockedParts = await readAllParts(resBlocked.stream)
+    expect(JSON.stringify(blockedParts)).not.toContain("private details")
     expect(blockedParts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("circuit_open")
     expect(factoryCalls.length).toBe(1)
     await bridge.disposeAll()
@@ -2204,7 +2211,7 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
 
   test("finding 7: local status streams carry localStatus marker and never suppress handoff", async () => {
     const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir")
-    ;(bridge as any).tripCircuitBreaker("RESOURCE_EXHAUSTED (code 429)", "gemini")
+    ;(bridge as any).tripCircuitBreaker("gemini")
     const lm = bridge.createLanguageModel("gemini-4-neon")
     const res = await lm.doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
@@ -2646,7 +2653,7 @@ describe("CodeRabbit final 8 findings", () => {
     // Still waiting on the barrier: no prompt yet.
     expect(promptCalls).toHaveLength(0)
     // The settling prompt trips the gemini pool breaker while we wait.
-    ;(bridge as any).tripCircuitBreaker("RESOURCE_EXHAUSTED (code 429)", "gemini")
+    ;(bridge as any).tripCircuitBreaker("gemini")
     releaseSettling()
     const r2 = await p2
     const parts2 = await readAllParts(r2.stream)
