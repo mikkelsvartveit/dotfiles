@@ -2787,7 +2787,7 @@ describe("Token/context window usage reporting", () => {
 
   test("a) session/prompt usage wins over usage_update (used:0 and used=input+output)", async () => {
     const fullUsage = {
-      inputTokens: 1000,
+      inputTokens: 600,
       outputTokens: 200,
       cachedReadTokens: 300,
       cachedWriteTokens: 100,
@@ -2823,7 +2823,7 @@ describe("Token/context window usage reporting", () => {
       return {
         stopReason: "end_turn",
         usage: {
-          input_tokens: 1000,
+          input_tokens: 600,
           output_tokens: 200,
           cached_read_tokens: 300,
           cached_write_tokens: 100,
@@ -2842,6 +2842,30 @@ describe("Token/context window usage reporting", () => {
     expect(finish.usage.inputTokens.total).toBe(1000)
     expect(finish.usage.outputTokens.text).toBe(150)
     expect(finish.usage.inputTokens.noCache).toBe(600)
+    await bridge.disposeAll()
+  })
+
+  test("a2) cached tokens are added to uncached input, not subtracted from it", async () => {
+    const { bridge } = makeUsageBridge((onUpdate) => async () => ({
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 2292,
+        outputTokens: 21,
+        cachedReadTokens: 10359,
+        cachedWriteTokens: 0,
+        thoughtTokens: 19,
+      },
+    }))
+    const lm = bridge.createLanguageModel("gemini-4-neon")
+    const res = await lm.doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+      headers: { "x-opencode-session-id": "ses-usage-a2" },
+    } as any)
+    const parts = await readAllParts(res.stream)
+    const finish = parts.find((p) => p.type === "finish")
+    expect(finish.usage.inputTokens.total).toBe(12651)
+    expect(finish.usage.inputTokens.noCache).toBe(2292)
+    expect(finish.usage.inputTokens.cacheRead).toBe(10359)
     await bridge.disposeAll()
   })
 

@@ -375,7 +375,8 @@ function buildUsage(
   const r = raw as (NonNullable<AcpPromptResult["usage"]> & Record<string, unknown>) | undefined
   const asNum = (v: unknown): number | undefined =>
     typeof v === "number" && Number.isFinite(v) ? v : undefined
-  const rawInput = asNum(r?.inputTokens) ?? asNum(r?.input_tokens)
+  // ACP reports inputTokens as non-cached input only; cached tokens are separate.
+  const rawInputNoCache = asNum(r?.inputTokens) ?? asNum(r?.input_tokens)
   const rawOutput = asNum(r?.outputTokens) ?? asNum(r?.output_tokens)
   const rawTotal = asNum(r?.totalTokens) ?? asNum(r?.total_tokens)
   const rawCacheRead = asNum(r?.cachedReadTokens) ?? asNum(r?.cached_read_tokens)
@@ -391,7 +392,10 @@ function buildUsage(
     activeContextUsed > 0
       ? activeContextUsed
       : undefined
-  const inputTotal = rawInput ?? derivedInputFromTotal ?? fallbackContext
+  const inputTotal =
+    rawInputNoCache !== undefined
+      ? rawInputNoCache + (rawCacheRead ?? 0) + (rawCacheWrite ?? 0)
+      : derivedInputFromTotal ?? fallbackContext
   const cacheRead =
     rawCacheRead !== undefined && inputTotal !== undefined
       ? Math.min(rawCacheRead, inputTotal)
