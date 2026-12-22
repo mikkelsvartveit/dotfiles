@@ -49,6 +49,21 @@ const OPENCODE_QUESTION_TOOL = "question"
 
 export type AcpMode = "auto" | "accept-edits" | "default" | "plan"
 
+async function selectModel(
+  proc: AcpProcess,
+  sessionId: string,
+  target: ReturnType<typeof resolveAcpModelTarget>,
+): Promise<void> {
+  try {
+    await proc.setModel(sessionId, target.acpModelId)
+  } catch {
+    await proc.setConfigOption(sessionId, "model", target.baseModelId)
+    if (target.thoughtLevel) {
+      await proc.setConfigOption(sessionId, "thought_level", target.thoughtLevel)
+    }
+  }
+}
+
 class PluginDisposedError extends Error {
   constructor() {
     super("Antigravity ACP plugin instance was disposed")
@@ -2905,24 +2920,6 @@ export class SessionBridgeManager {
 
         // Apply model + thinking level target
         const target = resolveAcpModelTarget(bridge.catalog, modelID, variant)
-        const applyModelTarget = async (): Promise<void> => {
-          if (s.lastModelId !== target.acpModelId) {
-            try {
-              await proc.setModel(acpSessionId, target.acpModelId)
-            } catch {
-              // Fallback to configOptions if combined ID isn't accepted on a model update
-              await proc.setConfigOption(acpSessionId, "model", target.baseModelId).catch(() => {})
-              if (target.thoughtLevel) {
-                await proc
-                  .setConfigOption(acpSessionId, "thought_level", target.thoughtLevel)
-                  .catch(() => {})
-              }
-            }
-            s.lastModelId = target.acpModelId
-          }
-        }
-        await applyModelTarget()
-
         // A resetSession landing during setModel disposes `proc` and clears the
         // session: revalidate BEFORE installing s.activeTurn or calling
         // proc.prompt. If the session moved on, retry setup with the current
@@ -2934,6 +2931,23 @@ export class SessionBridgeManager {
           s.startGeneration !== ensuredGeneration ||
           (s.proc !== undefined && s.proc !== proc) ||
           (s.acpSessionId !== undefined && s.acpSessionId !== acpSessionId)
+        const applyModelTarget = async () => {
+          if (s.lastModelId === target.acpModelId) return
+          // A partial fallback can change the base model before rejecting the effort.
+          s.lastModelId = undefined
+          try {
+            await selectModel(proc, acpSessionId, target)
+            if (!isStaleInstall()) s.lastModelId = target.acpModelId
+          } catch (err) {
+            if (isStaleInstall()) return
+            const message = `Could not select Antigravity model ${target.acpModelId}: ${err instanceof Error ? err.message : String(err)}`
+            s.lastError = message
+            bridge.notifyChanged(sessionID)
+            return { stream: bridge.createImmediateTextStream(message, "model_selection_failed") }
+          }
+        }
+        const failure = await applyModelTarget()
+        if (failure) return failure
         if (isStaleInstall()) {
           let retry: Awaited<ReturnType<typeof bridge.ensureAcpSession>>
           try {
@@ -2948,7 +2962,8 @@ export class SessionBridgeManager {
           freshSession = freshSession || retry.freshSession
           if (retry.freshSession) s.pendingFreshHandoff = true
           ensuredGeneration = s.startGeneration
-          await applyModelTarget()
+          const retryFailure = await applyModelTarget()
+          if (retryFailure) return retryFailure
           if (isStaleInstall()) {
             throw new StaleAcpStartError()
           }

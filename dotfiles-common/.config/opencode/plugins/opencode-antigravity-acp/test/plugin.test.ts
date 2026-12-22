@@ -1506,6 +1506,48 @@ describe("History sanitizer & cross-model context handoff", () => {
     expect(quotaBucketForModel("")).toBe("other")
   })
 
+  for (const rejected of ["model", "thought_level"]) {
+    test(`a rejected ${rejected} fallback blocks the prompt and leaves model selection retryable`, async () => {
+      let reject = true
+      let prompts = 0
+      const settings: string[] = []
+      const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp", undefined, {
+        createProc: () => ({
+          initialize: async () => {},
+          authenticate: async () => {},
+          newSession: async () => ({ sessionId: "acp-model" }),
+          setMode: async () => {},
+          setModel: async () => { throw new Error("combined ID unsupported") },
+          setConfigOption: async (_: string, key: string) => {
+            settings.push(key)
+            if (reject && key === rejected) throw new Error("unsupported setting")
+          },
+          prompt: async () => { prompts++; return { stopReason: "end_turn" } },
+          dispose: async () => {},
+        }) as any,
+      })
+      try {
+        const model = bridge.createLanguageModel("gemini-4-neon")
+        const send = () => model.doGenerate({
+          headers: { "x-opencode-session-id": "model", "x-opencode-variant": "high" },
+          prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+        })
+        expect((await send()).finishReason.raw).toBe("model_selection_failed")
+        expect(bridge.getState("model").lastError).toContain("gemini-4-neon-high")
+        expect(prompts).toBe(0)
+        expect(settings).toEqual(rejected === "model" ? ["model"] : ["model", "thought_level"])
+        reject = false
+        settings.length = 0
+        await send()
+        await send()
+        expect(prompts).toBe(2)
+        expect(settings).toEqual(["model", "thought_level"])
+      } finally {
+        await bridge.disposeAll()
+      }
+    })
+  }
+
   test("quota trip on claude blocks its pool but preserves the session; gemini proceeds immediately", async () => {
     const factoryCalls: any[] = []
     let failNextPrompt: Error | undefined = new Error(
