@@ -303,17 +303,37 @@ async function getOpenCodeLimits(ctx: any, providerID: string): Promise<LimitsRe
   return { title, options };
 }
 
-async function clearPreviousForms(ctx: any, sessionID: string): Promise<void> {
+// OpenCode 2.4.4 exposes forms over HTTP but omits them from the plugin context.
+async function showLimits(ctx: any, sessionID: string, result: LimitsResult): Promise<void> {
+  const path = `/api/session/${sessionID}/form`;
+  const api = (...args: string[]) => execFileAsync("opencode", ["api", ...args], { timeout: 15_000 });
+  const form = ctx.session.form;
   try {
-    const forms = unwrap<any[]>(await ctx.session.form.list({ sessionID })) ?? [];
-    for (const form of forms) {
-      if (form?.metadata?.source === FORM_SOURCE) {
-        await ctx.session.form.cancel({ sessionID, formID: form.id, message: "Refreshed" });
-      }
+    const response = form ? await form.list({ sessionID }) : JSON.parse((await api("GET", path)).stdout);
+    for (const previous of unwrap<any[]>(response) ?? []) {
+      if (previous.metadata?.source !== FORM_SOURCE) continue;
+      if (form) await form.cancel({ sessionID, formID: previous.id, message: "Refreshed" });
+      else await api("DELETE", `${path}/${previous.id}`);
     }
   } catch {
     // Best-effort cleanup of stale limits forms.
   }
+
+  const payload = {
+    title: result.title,
+    metadata: { source: FORM_SOURCE },
+    fields: [
+      {
+        key: "limits",
+        type: "string",
+        title: "Tap any row or cancel to dismiss",
+        required: false,
+        options: result.options,
+      },
+    ],
+  };
+  if (form) await form.create({ sessionID, ...payload });
+  else await api("POST", path, "--data", JSON.stringify(payload));
 }
 
 export default {
@@ -369,22 +389,7 @@ export default {
             };
           }
 
-          await clearPreviousForms(ctx, sessionID);
-
-          await ctx.session.form.create({
-            sessionID,
-            title: result.title,
-            metadata: { source: FORM_SOURCE },
-            fields: [
-              {
-                key: "limits",
-                type: "string",
-                title: "Tap any row or cancel to dismiss",
-                required: false,
-                options: result.options,
-              },
-            ],
-          });
+          await showLimits(ctx, sessionID, result);
         },
       });
     });
