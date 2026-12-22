@@ -172,6 +172,10 @@ export default Plugin.define({
       yield* ctx.session.hook("generate", sanitizeOneShot)
       yield* ctx.session.hook("title", sanitizeOneShot)
 
+      yield* ctx.session.hook("fork", ({ sessionID }) =>
+        Effect.promise(() => bridge.forkSession(sessionID)),
+      )
+
       // Pass exact sessionID, request kind, and selected variant into LanguageModelV3.doStream via headers
       yield* ctx.session.hook(
         "model.request",
@@ -258,7 +262,7 @@ export default Plugin.define({
           .pipe(
             Stream.runForEach((evt: any) => {
               const sid = evt?.data?.sessionID
-              if (typeof sid !== "string" || sid.length === 0 || !bridge.hasSession(sid)) {
+              if (typeof sid !== "string" || sid.length === 0 || (evt.type !== "session.deleted" && !bridge.hasSession(sid))) {
                 return Effect.void
               }
               if (evt.type.startsWith("session.inbox.")) {

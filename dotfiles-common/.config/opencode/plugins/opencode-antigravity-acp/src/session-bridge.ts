@@ -1171,8 +1171,52 @@ export class SessionBridgeManager {
     this.fallbackTitles.set(sessionID, title)
   }
 
+  async forkSession(sessionID: string): Promise<void> {
+    // Snapshot at fork time: the parent may have moved on by the child's first prompt.
+    let proc: AcpProcess | undefined
+    try {
+      const child = await Effect.runPromise(this.ctx.session.get({ sessionID: sessionID as any }))
+      const fork = child.fork
+      if (!fork || fork.boundary.type !== "through") return
+      const source = await this.runStorageGet(fork.sessionID)
+      if (!source) return
+      const atBoundary = async () => {
+        const parent = this.sessions.get(fork.sessionID)
+        if (parent?.activeTurn || parent?.foregroundCount || parent?.settlingPrompt || parent?.resetLock) return false
+        const info = await Effect.runPromise(this.ctx.session.get({ sessionID: fork.sessionID }))
+        if (info.revert) return false
+        const messages = await Effect.runPromise(this.ctx.session.context({ sessionID: fork.sessionID }))
+        const last = messages.at(-1)
+        if (last?.id !== fork.boundary.messageID) return false
+        if (last.type === "idle" && last.outcome !== "succeeded") return false
+        const answer = last.type === "idle" ? messages.at(-2) : last
+        return answer?.type === "assistant" && answer.model.providerID === ACP_PROVIDER_ID &&
+          !answer.error && (answer.finish === "stop" || answer.finish === "length")
+      }
+      // OpenCode message IDs are not ACP cursors. Never fork a newer history for an older selection.
+      if (!(await atBoundary()) || this.disposed) return
+      const cwd = child.location.directory
+      proc = this.createProcFn({ cwd, onPermissionRequest: async () => ({ outcome: "cancelled" }) })
+      this.activeProcs.add(proc)
+      const init = await proc.initialize()
+      if (!init?.agentCapabilities?.sessionCapabilities?.fork) return
+      await proc.authenticate()
+      const { sessionId } = await proc.forkSession({ sessionId: source, cwd })
+      if (!sessionId || typeof sessionId !== "string" || sessionId === source) return
+      await proc.closeSession(sessionId)
+      if (!(await atBoundary()) || source !== await this.runStorageGet(fork.sessionID) || this.disposed) return
+      await this.runPreambleDeliveredSet(sessionID, sessionId)
+      await this.runStorageSet(sessionID, sessionId)
+    } catch {
+      // OpenCode already copied the transcript. Leave the child unmapped for text handoff.
+    } finally {
+      if (proc && this.activeProcs.delete(proc)) await proc.dispose().catch(() => {})
+    }
+  }
+
   async deleteSession(sessionID: string): Promise<void> {
     this.fallbackTitles.delete(sessionID)
+    if (!this.sessions.has(sessionID)) return this.runStorageRemove(sessionID)
     await this.resetSession(sessionID)
     const s = this.sessions.get(sessionID)
     if (s && !s.activeTurn && !s.startLock) {

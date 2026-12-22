@@ -723,6 +723,69 @@ describe("SessionBridgeManager lifecycle & cached discovery", () => {
   })
 })
 
+describe("Native ACP forks", () => {
+  test.each(["tip", "before", "advanced", "race", "unsupported", "foreign", "failed", "same id"])(
+    "only an independent fork at a matching completed ACP turn is resumed: %s",
+    async (scenario) => {
+      const ctx = makeMockCtx({ "antigravity-acp:session:parent": "source" })
+      const messages: any[] = [
+        { id: "reply", type: "assistant", finish: "stop", model: { providerID: scenario === "foreign" ? "other" : ACP_PROVIDER_ID } },
+        { id: "end", type: "idle", outcome: "succeeded" },
+      ]
+      if (scenario === "advanced") messages.push({ id: "new", type: "user" })
+      ctx.session.get = () => Effect.succeed({
+        location: ctx.location, fork: { sessionID: "parent", boundary: { type: scenario === "before" ? "before" : "through", messageID: "end" } },
+      })
+      ctx.session.context = () => Effect.succeed(messages)
+      const events: string[] = []
+      const bridge = new SessionBridgeManager(ctx, ctx.location.directory, undefined, {
+        createProc: () => ({
+          initialize: async () => ({ agentCapabilities: { sessionCapabilities: scenario === "unsupported" ? {} : { fork: {} } } }),
+          authenticate: async () => {},
+          forkSession: async ({ sessionId }: any) => {
+            events.push(`fork:${sessionId}`)
+            if (scenario === "race") messages.push({ id: "new", type: "user" })
+            if (scenario === "failed") throw new Error("fork failed")
+            return { sessionId: scenario === "same id" ? sessionId : "copy" }
+          },
+          closeSession: async (id: string) => { events.push(`close:${id}`) },
+          dispose: async () => { events.push("disposed") },
+          resumeSession: async ({ sessionId, mcpServers }: any) => {
+            events.push(`resume:${sessionId}:${mcpServers.length}`)
+            return {}
+          },
+          setMode: async () => {}, setModel: async () => {},
+          prompt: async (_id: string, blocks: any[]) => {
+            events.push(`prompt:${blocks.map(b => b.text).join()}`)
+            return { stopReason: "end_turn" }
+          },
+        }) as any,
+        readPreamble: () => "must not repeat",
+      })
+      try {
+        await bridge.forkSession("child")
+        expect(await (bridge as any).runStorageGet("parent")).toBe("source")
+        expect(await (bridge as any).runStorageGet("child")).toBe(scenario === "tip" ? "copy" : undefined)
+        expect(events).not.toContain("close:source")
+        if (scenario === "tip") {
+          await bridge.createLanguageModel("gemini-4-neon").doGenerate({
+            headers: { "x-opencode-session-id": "child" },
+            prompt: [
+              { role: "assistant", content: [{ type: "text", text: "old", providerOptions: { [ACP_PROVIDER_ID]: { acp: true } } }] },
+              { role: "user", content: [{ type: "text", text: "new" }] },
+            ],
+          })
+          expect(events).toEqual(["fork:source", "close:copy", "disposed", "resume:copy:1", "prompt:new"])
+        } else if (["before", "advanced", "foreign", "unsupported"].includes(scenario)) {
+          expect(events).not.toContain("fork:source")
+        }
+      } finally {
+        await bridge.disposeAll()
+      }
+    },
+  )
+})
+
 describe("Model catalog & family visibility", () => {
   test("FALLBACK_MODELS has 9 distinct families and all 23 (model, variant) targets", () => {
     expect(FALLBACK_MODELS).toHaveLength(9)

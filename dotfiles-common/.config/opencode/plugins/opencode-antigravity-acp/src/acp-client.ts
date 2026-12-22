@@ -913,6 +913,11 @@ export class AcpProcess {
     return this.request("session/resume", payload, 20_000)
   }
 
+  forkSession(params: { sessionId: string; cwd: string }): Promise<{ sessionId: string }> {
+    // The child attaches its own OpenCode tools on resume.
+    return this.request("session/fork", { ...params, mcpServers: [] }, 20_000)
+  }
+
   setModel(sessionId: string, modelId: string): Promise<any> {
     return this.request("session/set_model", { sessionId, modelId }, 10_000)
   }
