@@ -52,4 +52,10 @@ Run `uv run --script <skill-directory>/scripts/render.py <plan.json>` from a tem
 
 Check the counts against Git. Test navigation from excerpts to matching hunks and back, progress controls and source links. Verify exact diff markers, syntax colors and line numbers. At desktop and mobile widths, wrap long lines and align continuations with the first code character. Keep markers and indentation in their own column.
 
-Open the HTML in the default browser unless the user asks otherwise. Return a link to the absolute path. Report any missing scope or verification gaps. If opening fails, include the error and keep the file available.
+Show the guide inline when possible, unless the user requests a different delivery method.
+
+1. Run `html_preview` on the generated file, then use `html_render` with the same content and the preview height. If the tools reject a local path, pass the HTML directly. For size limits, try a losslessly compacted copy. Keep all steps, diffs and controls intact.
+2. Stop after a successful inline render. A preview alone does not show the guide to the user.
+3. If inline rendering is unavailable or fails, open the original HTML in the default browser. If opening fails, report the error.
+
+Always link to the original file by its absolute path and report any missing scope or verification gaps.
