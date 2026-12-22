@@ -2264,6 +2264,54 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
     ).toBe(false)
   })
 
+  test("only changes visible to ACP replace the session and replay history", async () => {
+    const proc = makeIdleFakeProc()
+    let sessions = 0
+    proc.newSession = async () => ({ sessionId: `acp-${++sessions}` })
+    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", undefined, {
+      createProc: () => proc,
+    })
+    const model = bridge.createLanguageModel("gemini-4-neon")
+    const update = (tools: Record<string, any>) =>
+      bridge.updateContextSnapshot("tools", { systemText: "", agent: "build", tools })
+    const send = () => model.doGenerate({
+      headers: { "x-opencode-session-id": "tools" },
+      prompt: [
+        { role: "user", content: [{ type: "text", text: "original" }] },
+        { role: "assistant", content: [{ type: "text", text: "ok", providerOptions: { [ACP_PROVIDER_ID]: { acp: true } } }] },
+        { role: "user", content: [{ type: "text", text: "follow-up" }] },
+      ],
+    })
+    const first = { description: "one", input: { type: "object", properties: { b: {}, a: {} } } }
+    const second = { description: "two", input: { type: "object" } }
+    try {
+      update({ "a.b": first, "a-b": second, read: first })
+      await send()
+      const snapshot = () => (bridge as any).sessions.get("tools").contextSnapshot
+      const aliases = [...snapshot().mcpSafeToOriginal]
+      update({ "a-b": second, "a.b": first, read: second, question: second })
+      await send()
+      expect(snapshot().tools.question).toBe(second)
+      expect([...snapshot().mcpSafeToOriginal]).toEqual(aliases)
+      update({
+        "a-b": second,
+        "a.b": { description: "one", input: { $schema: "ignored", properties: { a: {}, b: {} }, type: "object" } },
+      })
+      await send()
+      expect(sessions).toBe(1)
+      expect(proc._state.prompts.slice(1)).toEqual([
+        [{ type: "text", text: "follow-up" }],
+        [{ type: "text", text: "follow-up" }],
+      ])
+      update({ "a.b": { ...first, description: "updated" }, "a-b": second })
+      await send()
+      expect(sessions).toBe(2)
+      expect(proc._state.prompts.at(-1)[0].text).toContain(TEXT_ONLY_HANDOFF_HEADER)
+    } finally {
+      await bridge.disposeAll()
+    }
+  })
+
   test("finding 10: context snapshot rebuilds when descriptions or schemas change", async () => {
     const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir")
     await bridge.setCodeMode("sess-sig", true)

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util"
 import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
@@ -34,7 +35,7 @@ import {
   hasUnseenNonAcpAssistantHistory,
   isSyntheticRestartAfterError,
 } from "./history-sanitizer.js"
-import { McpRelayServer, type McpCallToolResult, type McpToolDescriptor } from "./mcp-relay.js"
+import { McpRelayServer, relayTools, type McpCallToolResult, type McpToolDescriptor } from "./mcp-relay.js"
 import { mapNativeTool } from "./native-tool-map.js"
 import { readAcpPreamble } from "./preamble.js"
 import {
@@ -467,15 +468,16 @@ function enrichMcpToolDescription(toolName: string, rawDescription: string): str
 
 function buildDescriptors(
   tools: Record<string, { readonly description: string; readonly input: any }>,
-  includeNativeShadowed: boolean,
-): { mcpDescriptors: McpToolDescriptor[]; mcpSafeToOriginal: Map<string, string> } {
+  codeModeEnabled: boolean,
+) {
   const used = new Set<string>()
   const mcpSafeToOriginal = new Map<string, string>()
   const mcpDescriptors: McpToolDescriptor[] = []
 
-  for (const [toolName, info] of Object.entries(tools)) {
-    if (toolName === ACP_PROVIDER_ID) continue
-    if (!includeNativeShadowed && NATIVE_SHADOWED_TOOLS.has(toolName)) continue
+  // Sort before assigning aliases so colliding names stay stable across requests.
+  for (const toolName of codeModeEnabled ? Object.keys(tools).sort() : []) {
+    if (toolName === ACP_PROVIDER_ID || NATIVE_SHADOWED_TOOLS.has(toolName)) continue
+    const info = tools[toolName]
     const safeName = sanitizeMcpToolName(toolName, used)
     mcpSafeToOriginal.set(safeName, toolName)
     mcpDescriptors.push({
@@ -484,7 +486,7 @@ function buildDescriptors(
       inputSchema: info.input,
     })
   }
-  return { mcpDescriptors, mcpSafeToOriginal }
+  return { mcpDescriptors, mcpSafeToOriginal, toolSignature: JSON.stringify(relayTools(mcpDescriptors)) }
 }
 
 /**
@@ -797,40 +799,19 @@ export class SessionBridgeManager {
     },
   ): void {
     const s = this.getOrCreateSession(sessionID)
-    // Fingerprint keys AND descriptions AND schemas: a same-keyed tool whose
-    // description or input schema changed must rebuild the descriptors.
-    const toolSignature = Object.entries(input.tools)
-      .map(([name, info]) => {
-        let schema: string
-        try {
-          const stringified = JSON.stringify(info.input ?? null)
-          schema = typeof stringified === "string" ? stringified : String(typeof info.input)
-        } catch {
-          schema = String(typeof info.input)
-        }
-        return `${name}\0${info.description ?? ""}\0${schema}`
-      })
-      .sort()
-      .join("\0")
+    // Local tools (e.g. question) must stay current even when tools/list is unchanged.
     const prev = s.contextSnapshot
     if (
       prev &&
       prev.systemText === input.systemText &&
       prev.agent === input.agent &&
-      prev.toolSignature === toolSignature
+      isDeepStrictEqual(prev.tools, input.tools)
     ) {
       return
     }
-    const { mcpDescriptors, mcpSafeToOriginal } = s.codeModeEnabled
-      ? buildDescriptors(input.tools, false)
-      : { mcpDescriptors: [], mcpSafeToOriginal: new Map<string, string>() }
     s.contextSnapshot = {
-      systemText: input.systemText,
-      agent: input.agent,
-      toolSignature,
-      tools: input.tools,
-      mcpDescriptors,
-      mcpSafeToOriginal,
+      ...input,
+      ...buildDescriptors(input.tools, s.codeModeEnabled),
     }
   }
 
@@ -1020,13 +1001,9 @@ export class SessionBridgeManager {
     const s = this.getOrCreateSession(sessionID)
     s.codeModeEnabled = codeModeEnabled
     if (s.contextSnapshot) {
-      const { mcpDescriptors, mcpSafeToOriginal } = codeModeEnabled
-        ? buildDescriptors(s.contextSnapshot.tools, false)
-        : { mcpDescriptors: [], mcpSafeToOriginal: new Map<string, string>() }
       s.contextSnapshot = {
         ...s.contextSnapshot,
-        mcpDescriptors,
-        mcpSafeToOriginal,
+        ...buildDescriptors(s.contextSnapshot.tools, codeModeEnabled),
       }
     }
     // Reset ACP session so agy re-fetches MCP tools/list cleanly on next turn

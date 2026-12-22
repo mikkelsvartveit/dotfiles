@@ -34,6 +34,12 @@ const EAGER_OC_TOOLS = new Set([
 ])
 const MAX_EAGER_OC_TOOLS = 16
 
+function orderedSchema(value: any): any {
+  if (Array.isArray(value)) return value.map(orderedSchema)
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, orderedSchema(value[key])]))
+}
+
 export function normalizeMcpInputSchema(schema: any): Record<string, any> {
   if (!schema || typeof schema !== "object") {
     return { type: "object", properties: {} }
@@ -46,7 +52,21 @@ export function normalizeMcpInputSchema(schema: any): Record<string, any> {
     copy.properties = {}
   }
   delete copy.$schema
-  return copy
+  return orderedSchema(copy)
+}
+
+export function relayTools(descriptors: McpToolDescriptor[]) {
+  let eagerCount = 0
+  return descriptors.map((t) => {
+    const alwaysLoad = eagerCount < MAX_EAGER_OC_TOOLS && EAGER_OC_TOOLS.has(t.name)
+    if (alwaysLoad) eagerCount++
+    return {
+      name: t.name,
+      description: stripUnsafeInternalLines(t.description || "") || `Tool: ${t.name}`,
+      inputSchema: normalizeMcpInputSchema(t.inputSchema),
+      ...(alwaysLoad ? { _meta: { "antigravity/alwaysLoad": true } } : {}),
+    }
+  })
 }
 
 export class McpRelayServer {
@@ -258,18 +278,7 @@ export class McpRelayServer {
             "OpenCode Code Mode & workspace tool relay. Use `execute` to run JavaScript in OpenCode Code Mode (`tools.<namespace>.<tool>(...)` and `search(...)` for hidden MCP/workspace namespaces), and `subagent` to launch OpenCode subagents (agents: `explore`, `general`, `build`, `plan`; optional `model` as `<provider>/<modelID>`).",
         }
       } else if (method === "tools/list") {
-        let eagerCount = 0
-        const tools = this.handlers.getTools(sessionID).map((t) => {
-          const alwaysLoad = eagerCount < MAX_EAGER_OC_TOOLS && EAGER_OC_TOOLS.has(t.name)
-          if (alwaysLoad) eagerCount++
-          return {
-            name: t.name,
-            description: stripUnsafeInternalLines(t.description || "") || `Tool: ${t.name}`,
-            inputSchema: normalizeMcpInputSchema(t.inputSchema),
-            ...(alwaysLoad ? { _meta: { "antigravity/alwaysLoad": true } } : {}),
-          }
-        })
-        result = { tools }
+        result = { tools: relayTools(this.handlers.getTools(sessionID)) }
       } else if (method === "tools/call") {
         const ac = new AbortController()
         const onClose = () => {
