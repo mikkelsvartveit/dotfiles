@@ -254,15 +254,27 @@ describe("SessionBridgeManager native ACP tool results", () => {
       expect(requests.map(({ id, blocks }) => [id, blocks])).toEqual([
         ["live", [text("original")]], ["live", [text("correction"), text("more")]],
       ])
-      const originalFirst = phase !== "relay"
-      requests[originalFirst ? 0 : 1].resolve({ stopReason: "cancelled" })
+      const replies = [
+        { stopReason: "cancelled", usage: { inputTokens: 12917, cachedReadTokens: 0, outputTokens: 100, thoughtTokens: 30 } },
+        { stopReason: "end_turn", usage: {
+          input_tokens: 8128, cached_read_tokens: 28453, cached_write_tokens: 0, output_tokens: 80, thought_tokens: 20,
+        } },
+      ]
+      update({ sessionUpdate: "usage_update", used: 60000 })
+      const firstReply = phase === "relay" ? 1 : 0
+      requests[firstReply].resolve(replies[firstReply])
       await Promise.resolve()
       expect(bridge.getState("s").busy).toBe(true)
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "after" } })
-      requests[originalFirst ? 1 : 0].resolve({ stopReason: "end_turn" })
+      requests[1 - firstReply].resolve(replies[1 - firstReply])
       const output = await readAllParts(second)
       expect(output.filter(p => p.type === "text-delta").map(p => p.delta)).toEqual(["buffered", "after"])
       expect(output.at(-1).finishReason.raw).toBe("end_turn")
+      expect(parts.at(-1).usage.inputTokens.total).toBeUndefined()
+      expect(output.at(-1).usage).toEqual({
+        inputTokens: { total: 49498, noCache: 21045, cacheRead: 28453, cacheWrite: 0 },
+        outputTokens: { total: 180, text: 130, reasoning: 50 },
+      })
       expect(bridge.getState("s").busy).toBe(false)
       expect(cancelled).toBe(false)
     } finally {

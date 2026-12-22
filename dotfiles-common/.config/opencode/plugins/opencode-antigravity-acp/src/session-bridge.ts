@@ -455,6 +455,21 @@ function buildUsage(
   }
 }
 
+function mergePromptUsage(a: AcpPromptResult["usage"], b: AcpPromptResult["usage"]): AcpPromptResult["usage"] {
+  if (!a || !b) return a ?? b
+  // Normalize each reply separately. Context size is a fallback for the whole turn.
+  const left = buildUsage(a)
+  const right = buildUsage(b)
+  const sum = (x?: number, y?: number) => x === undefined ? y : y === undefined ? x : x + y
+  return {
+    inputTokens: sum(left.inputTokens.noCache, right.inputTokens.noCache),
+    cachedReadTokens: sum(left.inputTokens.cacheRead, right.inputTokens.cacheRead),
+    cachedWriteTokens: sum(left.inputTokens.cacheWrite, right.inputTokens.cacheWrite),
+    outputTokens: sum(left.outputTokens.total, right.outputTokens.total),
+    thoughtTokens: sum(left.outputTokens.reasoning, right.outputTokens.reasoning),
+  }
+}
+
 function sanitizeMcpToolName(name: string, used: Set<string>): string {
   let base = name.replace(/[^a-zA-Z0-9_-]/g, "_")
   if (!base) base = "tool"
@@ -3142,8 +3157,10 @@ export class SessionBridgeManager {
                 // await here would delay turn teardown by storage round-trips.
                 void bridge.runPreambleDeliveredSet(s.sessionID, consumedPreambleSessionId)
               }
-              if (!turn.promptResult || res.stopReason !== "cancelled") {
-                turn.promptResult = { ...res, usage: res.usage ?? turn.promptResult?.usage }
+              const previous = turn.promptResult
+              turn.promptResult = {
+                stopReason: res.stopReason === "cancelled" ? previous?.stopReason ?? res.stopReason : res.stopReason,
+                usage: mergePromptUsage(previous?.usage, res.usage),
               }
               if (--outstanding > 0 || turn.promptError) return
               turn.promptSettled = true
