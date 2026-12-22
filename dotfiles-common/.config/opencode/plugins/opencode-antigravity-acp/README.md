@@ -159,7 +159,7 @@ The rendered text goes to the model, including any substituted values. Include o
 
 ## Checking prompt cache usage
 
-Set `ANTIGRAVITY_ACP_DEBUG_CACHE=1` in the OpenCode server environment to write `antigravity-acp-cache.jsonl` in the OS temporary directory. Each entry has a timestamp, a short hash of the OpenCode session ID, and an event. The log excludes prompts, answers, tool contents, and raw session IDs.
+Set `"options": { "debugCache": true }` on the plugin entry in `opencode.json` or set `ANTIGRAVITY_ACP_DEBUG_CACHE=1` in the OpenCode server environment to write `antigravity-acp-cache.jsonl` in the OS temporary directory. Each entry has a timestamp, a short hash of the OpenCode session ID, and an event. The log excludes prompts, answers, tool contents, and raw session IDs.
 
 Compare `tokens.noCache` (uncached input), `tokens.cacheRead`, and `tokens.cacheWrite` across `primary` turns. A `null` count means `agy` omitted it. `handoff` marks a primary prompt built with conversation history. `generate` (including `/btw`), `compaction`, and `title` run separately. Look for `tools-changed`, `resume-fallback`, or reset events around unexpected handoffs. Session reuse alone does not guarantee an upstream cache hit.
 

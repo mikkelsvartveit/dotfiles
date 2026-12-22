@@ -73,7 +73,6 @@ export function logCache(sessionID: string, event: CacheEvent, counts?: {
   cacheRead?: number
   cacheWrite?: number
 }): void {
-  if (process.env.ANTIGRAVITY_ACP_DEBUG_CACHE !== "1") return
   try {
     const file = process.env.ANTIGRAVITY_ACP_DEBUG_CACHE_FILE || join(tmpdir(), "antigravity-acp-cache.jsonl")
     const session = createHash("sha256").update(sessionID).digest("hex").slice(0, 12)

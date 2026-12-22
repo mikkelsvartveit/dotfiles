@@ -1018,10 +1018,16 @@ export class SessionBridgeManager {
     return this.getState(sessionID)
   }
 
+  private logCache(...args: Parameters<typeof logCache>): void {
+    if (this.ctx.options?.debugCache === true || process.env.ANTIGRAVITY_ACP_DEBUG_CACHE === "1") {
+      logCache(...args)
+    }
+  }
+
   async resetSession(sessionID: string): Promise<SessionPublicState> {
     const s = this.sessions.get(sessionID)
     if (s) {
-      logCache(sessionID, "reset")
+      this.logCache(sessionID, "reset")
       // Publish a completion barrier BEFORE doing anything async: joiners in
       // ensureAcpSession (and its stale-start retry) await this lock, so a
       // replacement session never reads storage or spawns until our cleanup —
@@ -1113,7 +1119,7 @@ export class SessionBridgeManager {
   async softResetForHandoff(sessionID: string): Promise<SessionPublicState> {
     const s = this.sessions.get(sessionID)
     if (s) {
-      logCache(sessionID, "handoff-reset")
+      this.logCache(sessionID, "handoff-reset")
       let releaseReset!: () => void
       const resetGate = new Promise<void>((r) => {
         releaseReset = r
@@ -1463,7 +1469,7 @@ export class SessionBridgeManager {
         // ACP session on the SAME proc (no extra spawn) with the correct tools.
         // freshSession=true arms the plain-text handoff so history is preserved.
         if (s.acpToolsSignature !== undefined && s.acpToolsSignature !== acpToolsSignatureFor(s)) {
-          logCache(s.sessionID, "tools-changed")
+          this.logCache(s.sessionID, "tools-changed")
           const proc = s.proc
           const staleId = s.acpSessionId
           try {
@@ -1676,7 +1682,7 @@ export class SessionBridgeManager {
         }
         s.proc = proc
         s.acpSessionId = resumedSessionId ?? String(res.sessionId)
-        logCache(s.sessionID, resumedSessionId ? "resumed" : storedId ? "resume-fallback" : "new")
+        this.logCache(s.sessionID, resumedSessionId ? "resumed" : storedId ? "resume-fallback" : "new")
         if (!freshSession && deliveredPreambleId === undefined) {
           // Pre-upgrade resume: sessions stored before the preamble marker
           // existed have an id but no marker, and already own history — treat
@@ -2643,7 +2649,7 @@ export class SessionBridgeManager {
           const blocks = buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: Infinity })
           blocks.unshift({ type: "text", text: "Answer from the supplied conversation only. Do not use tools or take actions." })
           const result = await proc.prompt(sessionId, blocks, { signal })
-          logCache(sessionID, kind, reportedInput(result.usage))
+          this.logCache(sessionID, kind, reportedInput(result.usage))
           if (stopped || !started) throw new Error("Antigravity returned no one-shot answer")
           controller.enqueue({ type: "text-end", id: "answer" })
           controller.enqueue({
@@ -2851,7 +2857,7 @@ export class SessionBridgeManager {
               s.startGeneration === settlingGeneration &&
               s.settlingPrompt === settling
             ) {
-              logCache(sessionID, "timeout-reset")
+              bridge.logCache(sessionID, "timeout-reset")
               bridge.intentionallyDisposed.add(settlingProc)
               bridge.activeProcs.delete(settlingProc)
               s.proc = undefined
@@ -3057,7 +3063,7 @@ export class SessionBridgeManager {
           pending
             .then((res) => {
               if (bridge.disposed) return
-              logCache(sessionID, handoff ? "handoff" : "primary", reportedInput(res.usage))
+              bridge.logCache(sessionID, handoff ? "handoff" : "primary", reportedInput(res.usage))
               if (consumedPreambleSessionId !== undefined) {
                 // Fire-and-forget like before: settling has happened, and an
                 // await here would delay turn teardown by storage round-trips.

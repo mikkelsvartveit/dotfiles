@@ -2903,6 +2903,24 @@ describe("Token/context window usage reporting", () => {
     return { bridge, getOnUpdate: () => onUpdateRef }
   }
 
+  test("debugCache enables diagnostics only for the configured plugin instance", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-cache-"))
+    const file = path.join(dir, "cache.jsonl")
+    process.env.ANTIGRAVITY_ACP_DEBUG_CACHE_FILE = file
+    try {
+      for (const debugCache of [true, false]) {
+        const ctx = { ...makeMockCtx(), options: { debugCache } }
+        const bridge = new SessionBridgeManager(ctx, dir)
+        await bridge.setMode("test", "plan")
+        await bridge.resetSession("test")
+        await bridge.disposeAll()
+      }
+      expect(JSON.parse(fs.readFileSync(file, "utf8")).event).toBe("reset")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("cache diagnostics group prompts and resets without recording chat text or inferred counts", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-cache-"))
     const file = path.join(dir, "cache.jsonl")
