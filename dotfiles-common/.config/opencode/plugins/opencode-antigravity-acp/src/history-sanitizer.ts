@@ -52,74 +52,25 @@ function summarizeToolResultValue(result: any): string {
 export function sanitizeForNonAcpModel(messages: any[]): void {
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]
-    if (!msg || !Array.isArray(msg.content)) continue
+    if (msg?.role !== "assistant" || !Array.isArray(msg.content)) continue
 
     let changed = false
-    const nextContent: any[] = []
-    for (const part of msg.content) {
-      if (!part || typeof part !== "object") {
-        nextContent.push(part)
-        continue
+    const nextContent = msg.content.map((part: any) => {
+      if (part?.providerExecuted !== true || (part.type !== "tool-call" && part.type !== "tool-result")) {
+        return part
       }
-
-      if (part.type === "compaction") {
-        changed = true
-        nextContent.push({
-          type: "text",
-          text: part.text
-            ? `[Prior conversation summary]\n${String(part.text)}`
-            : "[Prior conversation checkpoint]",
-        })
-        continue
+      const toolName = String(part.name ?? part.toolName ?? "")
+      if (!part.providerMetadata?.[ACP_PROVIDER_ID] && !part.native?.[ACP_PROVIDER_ID] &&
+          !part.providerOptions?.[ACP_PROVIDER_ID]?.acp && !toolName.startsWith("acp_")) return part
+      changed = true
+      return {
+        type: "text",
+        text: part.type === "tool-call"
+          ? `[Antigravity tool call \`${toolName}\`: ${stringifyCompact(part.input, 1200)}]`
+          : `[Antigravity tool \`${toolName}\` result: ${summarizeToolResultValue(part.result)}]`,
       }
-
-      if (part.type === "effort") {
-        changed = true
-        continue
-      }
-
-      if (msg.role === "assistant") {
-        const toolName = String(part.name ?? part.toolName ?? "")
-        const isAcpHosted =
-          (part.type === "tool-call" || part.type === "tool-result") &&
-          part.providerExecuted === true &&
-          (Boolean(part.providerMetadata?.[ACP_PROVIDER_ID]) ||
-            part.providerOptions?.[ACP_PROVIDER_ID]?.acp === true ||
-            toolName.startsWith("acp_"))
-
-        if (isAcpHosted) {
-          changed = true
-          if (part.type === "tool-call") {
-            nextContent.push({
-              type: "text",
-              text: `[Antigravity tool call \`${toolName}\`: ${stringifyCompact(part.input, 1200)}]`,
-            })
-          } else {
-            nextContent.push({
-              type: "text",
-              text: `[Antigravity tool \`${toolName}\` result: ${summarizeToolResultValue(part.result)}]`,
-            })
-          }
-          continue
-        }
-      }
-
-      nextContent.push(part)
-    }
-
-    if (changed) {
-      const merged = mergeAdjacentTextParts(nextContent)
-      messages[i] =
-        merged.length > 0
-          ? { ...msg, content: merged }
-          : {
-              ...msg,
-              content: [{
-                type: "text",
-                text: msg.role === "assistant" ? "[Antigravity turn completed]" : "[Checkpoint]",
-              }],
-            }
-    }
+    })
+    if (changed) messages[i] = { ...msg, content: mergeAdjacentTextParts(nextContent) }
   }
 }
 
@@ -181,6 +132,8 @@ function mergeAdjacentTextParts(parts: any[]): any[] {
     if (
       part?.type === "text" &&
       prev?.type === "text" &&
+      !part.native &&
+      !prev.native &&
       !part.providerMetadata &&
       !prev.providerMetadata
     ) {

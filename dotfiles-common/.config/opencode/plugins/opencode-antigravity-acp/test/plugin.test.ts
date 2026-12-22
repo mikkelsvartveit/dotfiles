@@ -3687,6 +3687,25 @@ describe("Auxiliary session hooks, fallback title, parameterized data: URIs", ()
     ],
   })
 
+  test("native provider requests preserve their own checkpoints and effort changes, even in mixed history", async () => {
+    await withPluginHooks(async (regs) => {
+      for (const hook of ["context", "compaction", "generate", "title"]) {
+        const run = unscoped(regs, hook)[0].fn
+        const effort = { role: "system", content: [{ type: "effort", previous: "medium", effort: "high" }] }
+        const checkpoint = { type: "compaction", provider: "openai", encrypted: "opaque" }
+        const native = { role: "assistant", content: [checkpoint, { type: "compaction", text: "summary" }] }
+        const messages = [effort, native, { role: "assistant", content: [checkpoint, {
+          type: "tool-call", name: "bash", providerExecuted: true, native: { [ACP_PROVIDER_ID]: { acp: true } },
+        }] }]
+        await Effect.runPromise(run({ sessionID: "s", model: { providerID: "openai" }, messages }))
+        expect(messages[0]).toBe(effort)
+        expect(messages[1]).toBe(native)
+        expect(messages[2].content[0]).toBe(checkpoint)
+        expect(messages[2].content[1].type).toBe("text")
+      }
+    })
+  })
+
   for (const hook of ["compaction", "generate", "title"] as const) {
     test(`${hook}: ACP-hosted tool calls are rewritten as text for a non-ACP model only`, async () => {
       await withPluginHooks(async (regs) => {
