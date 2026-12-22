@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util"
-import { APICallError } from "@ai-sdk/provider"
 import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
@@ -358,9 +357,17 @@ function breakerBucket(error: Error, modelID: string): CooldownBucket | undefine
 
 function providerError(message: string, statusCode?: number) {
   if (!statusCode) return new Error(message)
-  return new APICallError({
-    message, statusCode, isRetryable: false, url: "acp://antigravity/session/prompt",
-    requestBodyValues: undefined, responseBody: JSON.stringify({ error: { message } }),
+  // OpenCode supplies no @ai-sdk/provider runtime to local plugins. Use the SDK's
+  // cross-package error markers, checked against APICallError.isInstance in tests.
+  return Object.assign(new Error(message), {
+    name: "AI_APICallError",
+    [Symbol.for("vercel.ai.error")]: true,
+    [Symbol.for("vercel.ai.error.AI_APICallError")]: true,
+    statusCode,
+    isRetryable: false,
+    url: "acp://antigravity",
+    requestBodyValues: undefined,
+    responseBody: JSON.stringify({ error: { message } }),
   })
 }
 

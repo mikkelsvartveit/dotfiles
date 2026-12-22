@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { APICallError } from "@ai-sdk/provider"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -1794,7 +1795,9 @@ describe("History sanitizer & cross-model context handoff", () => {
     } as any)
     const parts1 = await readAllParts(res1.stream)
     expect(parts1.some((p) => p.type === "text-delta")).toBe(false)
-    expect(parts1.find((p) => p.type === "error")?.error).toMatchObject({ statusCode: 429, isRetryable: false })
+    const error = parts1.find((p) => p.type === "error")?.error
+    expect(APICallError.isInstance(error)).toBe(true)
+    expect(error).toMatchObject({ statusCode: 429, isRetryable: false })
     expect(parts1.find((p) => p.type === "finish")?.finishReason?.unified).toBe("error")
     expect(factoryCalls.length).toBe(1)
 
