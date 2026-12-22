@@ -146,6 +146,7 @@ interface PendingMcpCall {
 }
 
 interface ActiveTurn {
+  readonly modelID: string
   awaitingSteer?: boolean
   steerOffsets?: number[]
   steer?: (blocks: AcpContentBlock[]) => void
@@ -231,6 +232,7 @@ const STORAGE_KEY_PREFIX = "antigravity-acp:session:"
 const PREAMBLE_STORAGE_KEY_PREFIX = "antigravity-acp:preamble:"
 const COOLDOWN_STORAGE_KEY = "antigravity-acp:cooldown"
 const MODEL_CATALOG_STORAGE_KEY = "antigravity-acp:model-catalog:v1"
+const CONTEXT_WINDOWS_KEY = "antigravity-acp:context-windows:v1"
 const MODEL_CATALOG_TTL_MS = 6 * 60 * 60 * 1000
 // OpenCode's placeholder title: absent, or exactly "New session - <ISO time>" / "Child session - <ISO time>".
 const DEFAULT_SESSION_TITLE_RE =
@@ -399,6 +401,9 @@ function catalogSignature(models: readonly AcpDiscoveredModel[]): string {
 const asNum = (v: unknown): number | undefined =>
   typeof v === "number" && Number.isFinite(v) ? v : undefined
 
+const validWindow = (size: unknown): size is number =>
+  typeof size === "number" && Number.isSafeInteger(size) && size > 0
+
 // Keep the reported counts separate from context-size estimates.
 function reportedInput(r: AcpPromptResult["usage"]) {
   return {
@@ -557,6 +562,7 @@ export class SessionBridgeManager {
   private sessions = new Map<string, BridgeSession>()
   private fallbackTitles = new Map<string, string>()
   private catalog: readonly AcpDiscoveredModel[] = FALLBACK_MODELS
+  private contextWindows = new Map<string, number>()
   private onStateChanged?: (sessionID: string) => void
   private onCatalogChanged?: () => void
   private discoverModelsFn: (cwd: string) => Promise<readonly AcpDiscoveredModel[]>
@@ -622,7 +628,27 @@ export class SessionBridgeManager {
     return this.catalog
   }
 
+  modelLimits(modelID: string) {
+    const context = this.contextWindows.get(modelID) ?? 1_048_576
+    return { context, output: Math.min(65_536, context) }
+  }
+
+  private recordContextWindow(modelID: string, size: number | undefined): void {
+    if (this.disposed || !validWindow(size) || this.contextWindows.get(modelID) === size) return
+    this.contextWindows.set(modelID, size)
+    this.onCatalogChanged?.()
+    Effect.runFork(
+      this.ctx.storage.set(CONTEXT_WINDOWS_KEY, Object.fromEntries(this.contextWindows)).pipe(Effect.catch(() => Effect.void)),
+    )
+  }
+
   async loadCachedModels(): Promise<{ readonly stale: boolean; readonly changed: boolean }> {
+    try {
+      const limits = await Effect.runPromise(this.ctx.storage.get(CONTEXT_WINDOWS_KEY))
+      for (const [id, size] of Object.entries(limits ?? {})) {
+        if (validWindow(size)) this.contextWindows.set(id, size)
+      }
+    } catch {}
     if (sharedCatalog && sharedCatalog.length > 0) {
       const prevSig = catalogSignature(this.catalog)
       this.catalog = sharedCatalog
@@ -946,8 +972,8 @@ export class SessionBridgeManager {
       const proc = this.createProcFn({
         cwd: this.defaultCwd,
         dangerouslySkipPermissions: false,
-        onUpdate: (_sid, update) => {
-          if (holder.owner) this.handleAcpUpdate(holder.owner, update)
+        onUpdate: (sid, update) => {
+          if (holder.owner) this.handleAcpUpdate(holder.owner, update, sid)
         },
         onPermissionRequest: (params) =>
           holder.owner
@@ -1703,7 +1729,7 @@ export class SessionBridgeManager {
         proc = this.createProcFn({
           cwd: s.cwd,
           dangerouslySkipPermissions: false,
-          onUpdate: (_sid, update) => this.handleAcpUpdate(s, update),
+          onUpdate: (sid, update) => this.handleAcpUpdate(s, update, sid),
           onPermissionRequest: (params) => this.handlePermissionRequest(s, params),
           onElicitation: (params) => this.handleElicitation(s, params),
           onExit: (code, signal, tail) => {
@@ -2328,7 +2354,7 @@ export class SessionBridgeManager {
     } catch {}
   }
 
-  private handleAcpUpdate(s: BridgeSession, update: AcpSessionUpdate): void {
+  private handleAcpUpdate(s: BridgeSession, update: AcpSessionUpdate, sessionId: string): void {
     const kind = update.sessionUpdate
     if (kind === "session_info_update" && typeof update.title === "string" && update.title.trim()) {
       const title = update.title.trim()
@@ -2369,6 +2395,8 @@ export class SessionBridgeManager {
     }
 
     if (kind === "usage_update") {
+      if (!s.activeTurn || sessionId !== s.acpSessionId) return
+      this.recordContextWindow(s.activeTurn.modelID, update.size)
       if (typeof update.used === "number" && Number.isFinite(update.used) && update.used >= 0) {
         s.lastContextUsed = update.used
       }
@@ -2684,6 +2712,7 @@ export class SessionBridgeManager {
         let sessionId: string | undefined
         let used: number | undefined
         let started = false
+        let selected = false
         try {
           await this.loadPersistedCooldown()
           signal?.throwIfAborted()
@@ -2697,7 +2726,10 @@ export class SessionBridgeManager {
             onElicitation: async () => ({ action: "decline" }),
             onUpdate: (id, update) => {
               if (stopped || id !== sessionId) return
-              if (update.sessionUpdate === "usage_update") used = update.used
+              if (selected && update.sessionUpdate === "usage_update") {
+                used = update.used
+                this.recordContextWindow(modelID, update.size)
+              }
               if (update.sessionUpdate === "tool_call") stop()
               if (update.sessionUpdate !== "agent_message_chunk") return
               const content = update.content
@@ -2714,6 +2746,7 @@ export class SessionBridgeManager {
           sessionId = session.sessionId
           if (!sessionId) throw new Error("Missing one-shot ACP session ID")
           await selectModel(proc, sessionId, resolveAcpModelTarget(this.catalog, modelID, variant))
+          selected = true
           // The host already selected the context window; a truncated handoff could lose the
           // very messages that compaction is about to replace.
           const blocks = buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: Infinity })
@@ -3108,6 +3141,7 @@ export class SessionBridgeManager {
             : buildThinAcpPromptBlocks(options.prompt)
 
         const turn: ActiveTurn = {
+          modelID,
           bufferedParts: [],
           partSeq: 0,
           activeNativeTools: new Map(),

@@ -1,6 +1,5 @@
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Stream } from "effect"
-import type { AcpDiscoveredModel } from "./acp-client.js"
 import {
   ACP_PROVIDER_ID,
   sanitizeForAcpModel,
@@ -9,8 +8,8 @@ import {
 import { AcpRpc } from "./rpc.js"
 import { SessionBridgeManager } from "./session-bridge.js"
 
-function buildModelEntries(models: readonly AcpDiscoveredModel[], bridgeGeneration: string): any[] {
-  return models.map((m) => ({
+function buildModelEntries(bridge: SessionBridgeManager, bridgeGeneration: string): any[] {
+  return bridge.getModels().map((m) => ({
     id: m.id,
     modelID: m.id,
     providerID: ACP_PROVIDER_ID,
@@ -35,10 +34,7 @@ function buildModelEntries(models: readonly AcpDiscoveredModel[], bridgeGenerati
     cost: [],
     status: "active",
     enabled: true,
-    limit: {
-      context: 1048576,
-      output: 65536,
-    },
+    limit: bridge.modelLimits(m.id),
   }))
 }
 
@@ -100,7 +96,7 @@ export default Plugin.define({
             activation: "enabled",
             package: "aisdk:antigravity-acp",
           } as any,
-          models: buildModelEntries(bridge.getModels(), bridgeGeneration) as any,
+          models: buildModelEntries(bridge, bridgeGeneration) as any,
         })
       })
 

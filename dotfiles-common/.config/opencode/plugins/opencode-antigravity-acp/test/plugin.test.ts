@@ -3109,9 +3109,14 @@ describe("Token/context window usage reporting", () => {
     resetSharedCatalogForTests()
   })
 
-  function makeUsageBridge(promptImpl: (onUpdate: any) => (sid: string, prompt: any[]) => Promise<any>) {
+  function makeUsageBridge(
+    promptImpl: (onUpdate: any) => (sid: string, prompt: any[]) => Promise<any>,
+    ctx = makeMockCtx(),
+    onCatalogChanged?: () => void,
+  ) {
     let onUpdateRef: any
-    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", undefined, {
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
+      onCatalogChanged,
       createProc: ({ onUpdate }) => {
         onUpdateRef = onUpdate
         return {
@@ -3133,6 +3138,46 @@ describe("Token/context window usage reporting", () => {
     })
     return { bridge, getOnUpdate: () => onUpdateRef }
   }
+
+  test("context limits follow the selected model, survive restart and refresh only on a valid change", async () => {
+    let changes = 0
+    let size = 200_000
+    const ctx = makeMockCtx()
+    const { bridge, getOnUpdate } = makeUsageBridge(onUpdate => async sid => {
+      for (const value of [size, size, undefined, 0, -1, 3.5, NaN, Infinity, "500"]) {
+        onUpdate(sid, { sessionUpdate: "usage_update", used: 700, size: value })
+      }
+      onUpdate("stale", { sessionUpdate: "usage_update", used: 1, size: 1 })
+      onUpdate(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } })
+      return { stopReason: "end_turn" }
+    }, ctx, () => changes++)
+    const send = (id: string, kind = "primary") => bridge.createLanguageModel(id).doGenerate({
+      headers: { "x-opencode-session-id": "s", "x-opencode-request-kind": kind, "x-opencode-variant": "high" },
+      prompt: [{ role: "user", content: [{ type: "text", text: "test" }] }],
+    })
+    const claude = "claude-sonnet-5-5"
+    const gemini = "gemini-4-neon"
+    try {
+      await send(claude)
+      await send(claude)
+      getOnUpdate()("acp-usage-1", { sessionUpdate: "usage_update", size: 99 })
+      expect(changes).toBe(1)
+      expect(bridge.modelLimits(claude)).toEqual({ context: 200_000, output: 65_536 })
+      expect(bridge.modelLimits(gemini).context).toBe(1_048_576)
+      size = 250_000
+      await send(claude)
+      size = 32_768
+      await send(gemini, "generate")
+      expect(changes).toBe(3)
+    } finally {
+      await bridge.disposeAll()
+    }
+    const restored = new SessionBridgeManager(ctx, "/tmp/acp-test-dir")
+    await restored.loadCachedModels()
+    expect(restored.modelLimits(claude).context).toBe(250_000)
+    expect(restored.modelLimits(gemini)).toEqual({ context: 32_768, output: 32_768 })
+    await restored.disposeAll()
+  })
 
   test("debugCache enables diagnostics only for the configured plugin instance", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "acp-cache-"))
