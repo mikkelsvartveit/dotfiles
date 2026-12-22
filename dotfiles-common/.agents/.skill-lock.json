@@ -89,17 +89,6 @@
       "sourceType": "github",
       "sourceUrl": "https://github.com/sveltejs/ai-tools.git",
       "updatedAt": "2026-12-22T15:00:28.653Z"
-    },
-    "wait-what": {
-      "commit": "adadb05629fd2a12717e1db6b4aa698116b6c3c9",
-      "installedAt": "2026-11-30T14:37:19.748Z",
-      "pluginName": "mattpocock-skills",
-      "skillFolderHash": "c8b050e6b8c711be1a9008ceacb2126914f0763e",
-      "skillPath": "skills/productivity/wait-what/SKILL.md",
-      "source": "mattpocock/skills",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/mattpocock/skills.git",
-      "updatedAt": "2026-11-30T14:37:19.748Z"
     }
   },
   "version": 3
