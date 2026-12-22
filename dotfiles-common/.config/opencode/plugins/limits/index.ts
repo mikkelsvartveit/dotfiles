@@ -303,17 +303,15 @@ async function getOpenCodeLimits(ctx: any, providerID: string): Promise<LimitsRe
   return { title, options };
 }
 
-// OpenCode 2.4.4 exposes forms over HTTP but omits them from the plugin context.
-async function showLimits(ctx: any, sessionID: string, result: LimitsResult): Promise<void> {
+// HTTP preserves the form event's location for the TUI (anomalyco/opencode#68534).
+async function showLimits(sessionID: string, result: LimitsResult): Promise<void> {
   const path = `/api/session/${sessionID}/form`;
   const api = (...args: string[]) => execFileAsync("opencode", ["api", ...args], { timeout: 15_000 });
-  const form = ctx.session.form;
   try {
-    const response = form ? await form.list({ sessionID }) : JSON.parse((await api("GET", path)).stdout);
+    const response = JSON.parse((await api("GET", path)).stdout);
     for (const previous of unwrap<any[]>(response) ?? []) {
       if (previous.metadata?.source !== FORM_SOURCE) continue;
-      if (form) await form.cancel({ sessionID, formID: previous.id, message: "Refreshed" });
-      else await api("DELETE", `${path}/${previous.id}`);
+      await api("DELETE", `${path}/${previous.id}`);
     }
   } catch {
     // Best-effort cleanup of stale limits forms.
@@ -332,8 +330,7 @@ async function showLimits(ctx: any, sessionID: string, result: LimitsResult): Pr
       },
     ],
   };
-  if (form) await form.create({ sessionID, ...payload });
-  else await api("POST", path, "--data", JSON.stringify(payload));
+  await api("POST", path, "--data", JSON.stringify(payload));
 }
 
 export default {
@@ -389,7 +386,7 @@ export default {
             };
           }
 
-          await showLimits(ctx, sessionID, result);
+          await showLimits(sessionID, result);
         },
       });
     });
