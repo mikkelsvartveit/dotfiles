@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><title>Guided review</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: var(--foreground, #232633);
+      --dim: #656879;
+      --edge: #e1e2e9;
+      --soft: #f6f7fa;
+      --vio: #5649bc;
+      --tint: #efedff;
+      --add: #e6f7ec;
+      --del: #ffebea;
+      --green: #127242;
+      --red: #aa3936;
+      --key: #8035ac;
+      --str: #a53413;
+      --fn: #135caa;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ink: #e6e6ef;
+        --dim: #b0b2c5;
+        --edge: #363744;
+        --soft: #21222b;
+        --vio: #beb3ff;
+        --tint: #312d4a;
+        --add: #142f26;
+        --del: #421e26;
+        --green: #85e5ae;
+        --red: #ffaaa7;
+        --key: #dcacff;
+        --str: #ffb69d;
+        --fn: #98c7ff;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font: 15px/1.55 var(--font-sans, system-ui, sans-serif);
+      color: var(--ink);
+      margin: 0 auto;
+      max-width: 1540px;
+    }
+    main {
+      margin: 22px 3%;
+    }
+    button,
+    select {
+      font: inherit;
+      cursor: pointer;
+      color: inherit;
+      background: none;
+      border: 0;
+      border-radius: 6px;
+      padding: 6px 10px;
+    }
+    button:hover,
+    select:hover {
+      background: var(--soft);
+    }
+    a {
+      color: var(--vio);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+    header,
+    .bar,
+    .foot,
+    .file,
+    summary {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header,
+    .bar,
+    .muted,
+    summary,
+    .file,
+    .foot {
+      font-size: 13px;
+      color: var(--dim);
+    }
+    header {
+      gap: 10px;
+    }
+    h1 {
+      font-size: clamp(21px, 2.1vw, 29px);
+      letter-spacing: -0.035em;
+      line-height: 1.25;
+      margin: 10px 0 16px;
+    }
+    h2 {
+      font-size: 23px;
+      line-height: 1.25;
+      letter-spacing: -0.025em;
+      margin: 7px 0;
+    }
+    h3 {
+      font-size: 16px;
+      margin: 23px 0 3px;
+    }
+    p {
+      max-width: 83ch;
+      margin: 4px 0 13px;
+    }
+    .bar {
+      border-bottom: 1px solid var(--edge);
+      gap: 5px;
+      padding-bottom: 8px;
+    }
+    .bar button[aria-pressed="true"],
+    nav button[aria-current="true"] {
+      background: var(--tint);
+      color: var(--vio);
+      font-weight: 600;
+    }
+    .grow {
+      flex: 1;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 235px minmax(0, 1fr);
+      gap: 30px;
+      margin-top: 24px;
+    }
+    nav {
+      position: sticky;
+      max-height: 680px;
+      overflow: auto;
+      top: 18px;
+      align-self: start;
+    }
+    nav button {
+      display: flex;
+      align-items: baseline;
+      text-align: left;
+      gap: 8px;
+      width: 100%;
+      font-size: 13px;
+      overflow-wrap: anywhere;
+      margin-bottom: 3px;
+    }
+    nav i {
+      font: 12px monospace;
+      color: var(--dim);
+      min-width: 16px;
+    }
+    nav label,
+    .eyebrow {
+      display: block;
+      text-transform: uppercase;
+      letter-spacing: 0.11em;
+      font-weight: 650;
+      color: var(--dim);
+      font-size: 11px;
+      margin: 0 0 8px;
+    }
+    nav label:not(:first-child) {
+      margin-top: 20px;
+    }
+    .eyebrow {
+      color: var(--vio);
+    }
+    article {
+      min-width: 0;
+    }
+    .box,
+    details {
+      border: 1px solid var(--edge);
+      border-radius: 9px;
+      margin: 9px 0 18px;
+      overflow: hidden;
+    }
+    .file {
+      background: var(--soft);
+      padding: 8px 12px;
+      gap: 8px;
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+    .file strong {
+      color: var(--ink);
+    }
+    .file button {
+      padding: 0;
+      color: var(--vio);
+    }
+    .line {
+      display: grid;
+      grid-template-columns: 4ch 4ch max-content minmax(0, 1fr);
+      padding: 2px 10px 2px 0;
+      font: 13px/1.6 var(--font-mono, ui-monospace, monospace);
+    }
+    .line small {
+      text-align: right;
+      padding-right: 6px;
+      color: var(--dim);
+      user-select: none;
+      font-size: 11px;
+      line-height: 1.9;
+    }
+    .prefix {
+      white-space: pre;
+      padding: 0 7px;
+    }
+    .src {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      min-width: 0;
+    }
+    .trim {
+      font-size: 0;
+    }
+    .add {
+      background: var(--add);
+    }
+    .del {
+      background: var(--del);
+    }
+    .add .prefix,
+    .pos {
+      color: var(--green);
+    }
+    .del .prefix,
+    .neg {
+      color: var(--red);
+    }
+    .key {
+      color: var(--key);
+    }
+    .str {
+      color: var(--str);
+    }
+    .fn {
+      color: var(--fn);
+    }
+    .op {
+      color: var(--vio);
+    }
+    .comment {
+      color: var(--dim);
+      font-style: italic;
+    }
+    .gap {
+      padding: 5px 12px;
+      background: var(--soft);
+      font: 12px monospace;
+      color: var(--dim);
+      border-block: 1px solid var(--edge);
+    }
+    .focus {
+      box-shadow: inset 3px 0 var(--vio);
+    }
+    .focus .line {
+      margin-left: 3px;
+    }
+    details {
+      background: var(--soft);
+      border: 0;
+      padding: 12px 15px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    summary:before {
+      content: "＋";
+      color: var(--vio);
+    }
+    details[open] summary:before {
+      content: "−";
+    }
+    details p {
+      margin: 8px 0 0 24px;
+      font-size: 14px;
+    }
+    .foot {
+      border-top: 1px solid var(--edge);
+      padding: 15px 0 36px;
+      margin-top: 24px;
+    }
+    .primary,
+    .primary:hover {
+      background: #5649bc;
+      color: white;
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    progress {
+      height: 6px;
+      width: 90px;
+      accent-color: var(--vio);
+    }
+    code {
+      font: 0.92em monospace;
+      color: var(--vio);
+      overflow-wrap: anywhere;
+    }
+    select {
+      display: none;
+      max-width: 100%;
+      background: var(--soft);
+    }
+    .path {
+      overflow-wrap: anywhere;
+    }
+    button:focus-visible,
+    a:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid var(--vio);
+    }
+    @media (max-width: 900px) {
+      nav {
+        display: none;
+      }
+      select {
+        display: block;
+        margin-bottom: 16px;
+      }
+      .layout {
+        display: block;
+        margin-top: 16px;
+      }
+      .line {
+        font-size: 12px;
+      }
+      main {
+        margin: 15px 1%;
+      }
+      .bar {
+        gap: 3px;
+      }
+    }
+    @media (max-width: 540px) {
+      .line {
+        grid-template-columns: 4ch max-content minmax(0, 1fr);
+      }
+      .line:not(.del) small:first-child,
+      .del small:nth-child(2),
+      progress {
+        display: none;
+      }
+      .file {
+        gap: 5px;
+      }
+      .foot {
+        gap: 3px;
+      }
+      .bar button {
+        padding: 6px;
+      }
+      .prefix {
+        padding: 0 4px;
+      }
+    }
+  </style>
+  <main>
+    <header></header>
+    <h1></h1>
+    <div class="bar">
+      <button id="guide">Guide</button><button id="diff">Diff</button
+      ><span class="grow"></span><progress max="1" value="0"></progress
+      ><span id="progress"></span>
+    </div>
+    <div class="layout">
+      <nav aria-label="Review sections"></nav>
+      <article>
+        <select aria-label="Jump to section"></select>
+        <div id="content"></div>
+        <div class="foot">
+          <button id="prev">← Previous</button><span class="grow"></span
+          ><button id="mark"></button
+          ><button class="primary" id="next">Next →</button>
+        </div>
+      </article>
+    </div>
+  </main>
+  <script>
+    const [files, steps, title, links] = DATA_HERE;
+    const names = Object.keys(files),
+      $ = (s) => document.querySelector(s),
+      key = "guided-review:REVIEW_ID",
+      done = new Set();
+    const esc = (s) =>
+      s
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    const fmt = (s) => s.replace(/\x60([^\x60]+)\x60/g, "<code>$1</code>");
+    const sum = (k) => Object.values(files).reduce((n, f) => n + f[k], 0);
+    document.title = title + " · Guided review";
+    $("h1").textContent = title;
+    $("header").innerHTML =
+      Object.entries(links)
+        .map(
+          ([name, url]) =>
+            '<a target="_blank" rel="noopener" href="' +
+            url +
+            '">' +
+            name +
+            " ↗</a>",
+        )
+        .join(" / ") +
+      '<span class="grow"></span><span><span class="pos">+' +
+      sum("plus") +
+      '</span> <span class="neg">−' +
+      sum("minus") +
+      "</span></span>";
+    $("progress").max = steps.length;
+    $("#diff").textContent =
+      "Diff · " + names.length + (names.length === 1 ? " file" : " files");
+    try {
+      for (const n of JSON.parse(localStorage.getItem(key) || "[]"))
+        if (steps[n]) done.add(n);
+    } catch {}
+    let mode = 0,
+      index = 0,
+      step = 0,
+      anchor = null;
+    function head(name, b) {
+      const f = files[name],
+        url = b.old ? f.oldUrl : f.url;
+      const range = "L" + b.start + "–" + b.end;
+      const link = url
+        ? '<a target="_blank" rel="noopener" href="' +
+          url +
+          "#L" +
+          b.start +
+          "-L" +
+          b.end +
+          '">' +
+          range +
+          " ↗</a>"
+        : range;
+      const action = mode
+        ? f.pr
+          ? '<a target="_blank" rel="noopener" href="' +
+            f.pr +
+            '">GitHub diff ↗</a>'
+          : ""
+        : '<button onclick="go(1,' +
+          names.indexOf(name) +
+          "," +
+          JSON.stringify(b.target) +
+          ')">View diff →</button>';
+      return (
+        '<div class="file"><strong>' +
+        esc(name) +
+        "</strong>" +
+        link +
+        '<span class="grow"></span>' +
+        action +
+        "</div>"
+      );
+    }
+    function draw() {
+      const list = mode
+        ? names.map((n) => files[n].path)
+        : steps.map((s) => s.title);
+      const group = (i) => (mode ? files[names[i]].repo : steps[i].group);
+      $("#guide").setAttribute("aria-pressed", !mode);
+      $("#diff").setAttribute("aria-pressed", !!mode);
+      $("#progress").textContent =
+        done.size + " / " + steps.length + " reviewed";
+      $("progress").value = done.size;
+      const offset = $("nav").scrollTop;
+      $("nav").innerHTML = list
+        .map((title, i) => {
+          const label =
+            !i || group(i) !== group(i - 1)
+              ? "<label>" + group(i) + "</label>"
+              : "";
+          return (
+            label +
+            '<button aria-current="' +
+            (index === i) +
+            '" onclick="go(' +
+            mode +
+            "," +
+            i +
+            ')"><i>' +
+            (!mode && done.has(i) ? "✓" : String(i + 1).padStart(2, "0")) +
+            "</i>" +
+            title +
+            "</button>"
+          );
+        })
+        .join("");
+      $("nav").scrollTop = offset;
+      $("select").innerHTML = list
+        .map(
+          (t, i) =>
+            '<option value="' +
+            i +
+            '">' +
+            (i + 1) +
+            " · " +
+            (mode ? group(i) + "/" : "") +
+            t +
+            "</option>",
+        )
+        .join("");
+      $("select").value = index;
+      let body = "";
+      if (!mode) {
+        let s = steps[index];
+        body =
+          '<div class="eyebrow">Step ' +
+          (index + 1) +
+          " of " +
+          steps.length +
+          " · " +
+          s.group +
+          "</div><h2>" +
+          s.title +
+          "</h2><p>" +
+          fmt(s.lead) +
+          "</p><details " +
+          (index === 0 ? "open" : "") +
+          "><summary>" +
+          fmt(s.q) +
+          "</summary><p>" +
+          fmt(s.a) +
+          "</p></details>";
+        for (const p of s.parts)
+          body +=
+            "<h3>" +
+            p.title +
+            "</h3>" +
+            (p.text ? "<p>" + fmt(p.text) + "</p>" : "") +
+            '<div class="box">' +
+            head(p.file, p) +
+            p.html +
+            "</div>";
+      } else {
+        let name = names[index],
+          f = files[name];
+        body =
+          '<button class="muted" onclick="go(0,step)">← Back to step ' +
+          (step + 1) +
+          '</button><h2 class="path">' +
+          f.path +
+          '</h2><p class="muted path">' +
+          f.repo +
+          " · " +
+          f.sha +
+          " · " +
+          f.status +
+          (f.before !== f.path ? " from " + f.before : "") +
+          ' &nbsp; <span class="pos">+' +
+          f.plus +
+          '</span> <span class="neg">−' +
+          f.minus +
+          "</span></p>";
+        if (f.meta) body += '<pre class="src">' + f.meta + "</pre>";
+        for (let b of f.blocks) {
+          const focus =
+            anchor &&
+            b.changes.some(
+              (pair) => pair[0] === anchor[0] && pair[1] === anchor[1],
+            );
+          body +=
+            '<div class="box ' +
+            (focus ? "focus" : "") +
+            '">' +
+            head(name, b) +
+            b.html +
+            "</div>";
+        }
+      }
+      $("#content").innerHTML = body;
+      $("#mark").hidden = !!mode;
+      $("#mark").textContent = done.has(step) ? "✓ Reviewed" : "Mark reviewed";
+      $("#prev").disabled = index === 0;
+      $("#next").textContent =
+        index === list.length - 1 ? "Back to start ↑" : "Next →";
+    }
+    function go(m, i, a = null) {
+      mode = m;
+      anchor = a;
+      index = i;
+      if (!m) step = i;
+      draw();
+      window.scrollTo(0, 0);
+      if (a)
+        document.querySelector(".focus")?.scrollIntoView({ block: "start" });
+    }
+    $("#guide").onclick = () => go(0, step);
+    $("#diff").onclick = () => go(1, names.indexOf(steps[step].parts[0].file));
+    $("select").onchange = (e) => go(mode, +e.target.value);
+    $("#prev").onclick = () => go(mode, index - 1);
+    $("#next").onclick = () =>
+      go(mode, (index + 1) % (mode ? names.length : steps.length));
+    $("#mark").onclick = () => {
+      if (done.has(step)) done.delete(step);
+      else done.add(step);
+      try {
+        localStorage.setItem(key, JSON.stringify([...done]));
+      } catch {}
+      draw();
+      $("#mark").focus({ preventScroll: true });
+    };
+    draw();
+  </script>
+</html>

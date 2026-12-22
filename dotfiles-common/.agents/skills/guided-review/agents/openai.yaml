@@ -1,0 +1,3 @@
+interface:
+  display_name: "Guided review"
+  short_description: "Explore a change with an interactive guide and full diff"
