@@ -842,19 +842,7 @@ export class SessionBridgeManager {
     return false
   }
 
-  /**
-   * Pre-warm `agy acp` in the background so the first real turn doesn't pay
-   * a cold spawn. With a real session ID the session's own `ensureAcpSession`
-   * runs (deduplicated via `s.startLock`); with an empty ID (unsaved new tab)
-   * a spare initialized + authenticated proc is parked for the first real
-   * `ses_...` session to claim. Never throws — the foreground turn surfaces
-   * and retries any failure itself.
-   *
-   * Note: a warm may create the ACP session before `contextSnapshot` exists,
-   * so `agy acp` caches an empty `tools/list`. The first real turn detects
-   * the signature mismatch in `ensureAcpSession` and refreshes the session
-   * on the same proc (no extra spawn) with the correct tools.
-   */
+  /** Warm only the process until Code Mode knows which tools to attach. */
   async warmSession(sessionID?: string): Promise<SessionPublicState> {
     if (this.disposed) return this.getState(sessionID ?? "")
     try {
@@ -864,6 +852,11 @@ export class SessionBridgeManager {
     if (sessionID && sessionID.length > 0) {
       const s = this.getOrCreateSession(sessionID)
       if (!s.proc && !s.startLock) {
+        if (s.codeModeEnabled && !s.contextSnapshot) {
+          // Resuming with an empty tools/list would force a fresh session on turn one.
+          void this.ensureWarmSpare().catch(() => {})
+          return this.getState(sessionID)
+        }
         // Pre-warm in the background; a real turn joins via startLock or reuses the install.
         // No retry on stale: if a reset invalidates this warm, it stays torn
         // down (the foreground turn re-warms on demand) instead of eagerly
@@ -997,7 +990,7 @@ export class SessionBridgeManager {
       sessionID,
       mode: s?.mode ?? "accept-edits",
       codeModeEnabled: s?.codeModeEnabled ?? true,
-      starting: Boolean(s?.startLock),
+      starting: Boolean(s?.startLock || (s?.codeModeEnabled && !s.proc && !s.contextSnapshot && this.warmSpareLock)),
       acpSessionId: s?.acpSessionId ?? null,
       connected: Boolean(s?.proc && !s.proc.isClosed && s.acpSessionId),
       busy: Boolean(s?.activeTurn),
@@ -1575,6 +1568,9 @@ export class SessionBridgeManager {
         await this.mcpRelay.start()
         if (this.disposed) throw new PluginDisposedError()
         relayUrl = this.mcpRelay.urlForSession(s.sessionID)
+      }
+      if (!s.proc && s.cwd === this.defaultCwd && this.warmSpareLock) {
+        await this.warmSpareLock.catch(() => {})
       }
       if (this.disposed) throw new PluginDisposedError()
       throwIfStale()

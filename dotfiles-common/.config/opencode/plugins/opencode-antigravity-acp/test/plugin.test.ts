@@ -78,6 +78,11 @@ function makeMockCtx(initialStorage?: Record<string, unknown>) {
   } as any
 }
 
+function warmWithTools(bridge: SessionBridgeManager, sessionID: string) {
+  bridge.updateContextSnapshot(sessionID, { systemText: "", agent: "build", tools: {} })
+  return bridge.warmSession(sessionID)
+}
+
 async function readAllParts(stream: ReadableStream<any>) {
   const reader = stream.getReader()
   const parts: any[] = []
@@ -1264,7 +1269,7 @@ describe("History sanitizer & cross-model context handoff", () => {
       createProc: () => makeFakeProc(),
     })
 
-    const st = await bridge.warmSession("ses-warm-1")
+    const st = await warmWithTools(bridge, "ses-warm-1")
     expect(st.sessionID).toBe("ses-warm-1")
     await waitFor(() => (bridge as any).getOrCreateSession("ses-warm-1").proc !== undefined)
     expect(factoryCalls.length).toBe(1)
@@ -1284,10 +1289,14 @@ describe("History sanitizer & cross-model context handoff", () => {
     await bridge.disposeAll()
   })
 
-  test("warmed empty tools/list refreshes on first real turn with same proc", async () => {
+  test("Desktop warm-up waits for the real tool list before resuming a saved session", async () => {
     const newSessionCalls: any[] = []
+    const resumes: any[] = []
+    const auth = Promise.withResolvers<void>()
+    let spawns = 0
     let procInstance: any
     const makeFakeProc = () => {
+      spawns++
       const state = { disposed: false, closed: false, prompts: [] as any[] }
       const fake: any = {
         get disposed() {
@@ -1297,12 +1306,15 @@ describe("History sanitizer & cross-model context handoff", () => {
           return state.closed
         },
         initialize: async () => ({}),
-        authenticate: async () => ({}),
+        authenticate: () => auth.promise,
         newSession: async (params: any) => {
           newSessionCalls.push(params)
           return { sessionId: `acp-sess-${newSessionCalls.length}` }
         },
-        resumeSession: async (params: any) => ({ sessionId: params.sessionId }),
+        resumeSession: async (params: any) => {
+          resumes.push(params)
+          return { sessionId: params.sessionId }
+        },
         setModel: async () => {},
         setMode: async () => {},
         setConfigOption: async () => {},
@@ -1322,17 +1334,16 @@ describe("History sanitizer & cross-model context handoff", () => {
       procInstance = fake
       return fake
     }
-    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", undefined, {
+    const ctx = makeMockCtx({ "antigravity-acp:session:ses-tools-refresh": "saved" })
+    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
       createProc: () => makeFakeProc(),
     })
 
-    // Warm creates the ACP session before contextSnapshot exists (empty tools).
     await bridge.warmSession("ses-tools-refresh")
-    await waitFor(() => (bridge as any).getOrCreateSession("ses-tools-refresh").proc !== undefined)
-    expect(newSessionCalls).toHaveLength(1)
-    expect(newSessionCalls[0].mcpServers).toHaveLength(1)
-    const warmedId = (bridge as any).getOrCreateSession("ses-tools-refresh").acpSessionId
-    expect(warmedId).toBe("acp-sess-1")
+    expect(spawns).toBe(1)
+    expect(bridge.getState("ses-tools-refresh").starting).toBe(true)
+    expect(resumes).toHaveLength(0)
+    expect(newSessionCalls).toHaveLength(0)
 
     // First real turn populates the snapshot (context hook) with a real tool.
     // updateContextSnapshot runs before doStream in the real plugin (index.ts).
@@ -1343,18 +1354,26 @@ describe("History sanitizer & cross-model context handoff", () => {
     })
 
     const lm = bridge.createLanguageModel("gemini-4-neon")
-    const res = await lm.doStream({
-      prompt: [{ role: "user", content: [{ type: "text", text: "hello with tools" }] }],
+    const response = lm.doStream({
+      prompt: [
+        { role: "user", content: [{ type: "text", text: "earlier question" }] },
+        { role: "assistant", content: [{ type: "text", text: "answer", providerOptions: { [ACP_PROVIDER_ID]: { acp: true } } }] },
+        { role: "user", content: [{ type: "text", text: "hello with tools" }] },
+      ],
       headers: { "x-opencode-session-id": "ses-tools-refresh" },
     } as any)
+    await waitFor(() => !!(bridge as any).sessions.get("ses-tools-refresh").startLock)
+    auth.resolve()
+    const res = await response
     const parts = await readAllParts(res.stream)
     expect(parts.some((p) => p.type === "error")).toBe(false)
     expect(parts.find((p) => p.type === "finish")?.finishReason?.unified).toBe("stop")
-    // Same proc reused (no extra spawn) but ACP session refreshed for tools.
-    expect(newSessionCalls).toHaveLength(2)
-    const refreshedId = (bridge as any).getOrCreateSession("ses-tools-refresh").acpSessionId
-    expect(refreshedId).toBe("acp-sess-2")
-    expect(refreshedId).not.toBe(warmedId)
+    expect(spawns).toBe(1)
+    expect(resumes).toHaveLength(1)
+    expect(resumes[0].mcpServers).toHaveLength(1)
+    expect(newSessionCalls).toHaveLength(0)
+    expect(bridge.getState("ses-tools-refresh").acpSessionId).toBe("saved")
+    expect(procInstance._prompts).toEqual([[{ type: "text", text: "hello with tools" }]])
     expect((bridge as any).getOrCreateSession("ses-tools-refresh").proc).toBe(procInstance)
     await bridge.disposeAll()
   })
@@ -1483,7 +1502,7 @@ describe("History sanitizer & cross-model context handoff", () => {
     })
 
     // Kick off a background warm, then reset while it is still starting.
-    const warmP = bridge.warmSession("ses-quiet-1")
+    const warmP = warmWithTools(bridge, "ses-quiet-1")
     await waitFor(() => factoryCalls.length === 1)
     const resetP = bridge.resetSession("ses-quiet-1")
     expect((bridge as any).getOrCreateSession("ses-quiet-1").startGeneration).toBe(1)
@@ -1949,7 +1968,7 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
       },
     })
     for (const sid of ["w1", "w2", "w3"]) {
-      await bridge.warmSession(sid)
+      await warmWithTools(bridge, sid)
       await waitFor(() => bridge.getState(sid).connected)
     }
     // Cap is 2: the oldest idle session was torn down.
@@ -1960,7 +1979,7 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
     // Pin w2 with an active turn: eviction must skip it.
     ;(bridge as any).getOrCreateSession("w2").activeTurn = { bufferedParts: [] } as any
     for (const sid of ["w4", "w5"]) {
-      await bridge.warmSession(sid)
+      await warmWithTools(bridge, sid)
       await waitFor(() => bridge.getState(sid).connected)
     }
     await waitFor(() => factoryCalls[3].disposed)
@@ -1990,7 +2009,7 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
         return fake as any
       },
     })
-    await bridge.warmSession(SESSION_ID)
+    await warmWithTools(bridge, SESSION_ID)
     await waitFor(() => bridge.getState(SESSION_ID).connected)
     // Resume failed during warm → fresh install armed the handoff flag.
     expect((bridge as any).getOrCreateSession(SESSION_ID).pendingFreshHandoff).toBe(true)
@@ -2029,7 +2048,7 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
         return fake as any
       },
     })
-    await bridge2.warmSession("ses-handoff-ok")
+    await warmWithTools(bridge2, "ses-handoff-ok")
     await waitFor(() => bridge2.getState("ses-handoff-ok").connected)
     expect((bridge2 as any).getOrCreateSession("ses-handoff-ok").pendingFreshHandoff).toBeFalsy()
     const lm2 = bridge2.createLanguageModel("gemini-4-neon")
@@ -2431,7 +2450,7 @@ describe("Remaining fixes regression", () => {
       },
     })
     for (const sid of ["lr1", "lr2", "lr3"]) {
-      await bridge.warmSession(sid)
+      await warmWithTools(bridge, sid)
       await waitFor(() => bridge.getState(sid).connected)
     }
     await waitFor(() => factoryCalls[0].disposed)
@@ -2482,14 +2501,14 @@ describe("Remaining fixes regression", () => {
         return fake
       },
     })
-    await bridge.warmSession("fg1")
+    await warmWithTools(bridge, "fg1")
     await waitFor(() => bridge.getState("fg1").connected)
-    await bridge.warmSession("fg2")
+    await warmWithTools(bridge, "fg2")
     await waitFor(() => bridge.getState("fg2").connected)
     // Simulate a doStream foreground reservation on the oldest session.
     const s1 = (bridge as any).getOrCreateSession("fg1")
     s1.foregroundCount = 1
-    await bridge.warmSession("fg3")
+    await warmWithTools(bridge, "fg3")
     await waitFor(() => bridge.getState("fg3").connected)
     await new Promise((r) => setTimeout(r, 50))
     // fg1 reserved: eviction must skip it and take fg2 instead.
@@ -2763,7 +2782,7 @@ describe("CodeRabbit final 8 findings", () => {
     const bridge1 = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
       createProc: () => failingResume() as any,
     })
-    await bridge1.warmSession(SESSION_ID)
+    await warmWithTools(bridge1, SESSION_ID)
     await waitFor(() => (bridge1 as any).getOrCreateSession(SESSION_ID).proc !== undefined)
     expect((bridge1 as any).getOrCreateSession(SESSION_ID).pendingFreshHandoff).toBe(true)
     // Deferred persist: storage still holds the prior id, not the fresh one.

@@ -256,6 +256,7 @@ test("a same-process tool-set refresh sends a preamble only on the replacement's
   writeFileSync(preamblePath, "opening")
   const { bridge, prompts, newSessions, send, warmInstalled } = mockBridge()
   try {
+    bridge.updateContextSnapshot(sessionID, { systemText: "", agent: "default", tools: {} })
     await bridge.warmSession(sessionID)
     await warmInstalled
     bridge.updateContextSnapshot(sessionID, {
