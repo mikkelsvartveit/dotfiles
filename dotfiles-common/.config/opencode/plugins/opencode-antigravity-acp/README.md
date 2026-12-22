@@ -75,13 +75,13 @@ This plugin follows the same official-harness architecture used by tools like **
 
 - **Not zero-risk:** Every request runs against your real Antigravity account and shares your Antigravity usage quota. Upstream terms of service, rate limits, or `agy acp` flags can change at Google's discretion.
 - **Local CLI requirement:** Requires `agy` installed and authenticated on your machine.
-- **GUI surface stability:** The Desktop popover uses OpenCode v2's `gui-experimental` API (`@opencode/plugin/gui`), which is marked experimental by OpenCode and may evolve in future OpenCode releases.
+- **GUI surface stability:** The Desktop controls use the experimental GUI plugin contract 1.22 and require the `server-rpc` capability.
 
 ---
 
 ## Prerequisites
 
-1. **OpenCode** `>= 2.3.2`
+1. **OpenCode** `>= 2.6.6`
 2. **Antigravity CLI (`agy`)** installed and signed in (`agy --version` should work)
    - If OpenCode Desktop launches from a GUI menu without `~/.local/bin` or `/opt/homebrew/bin` in `PATH`, the plugin automatically probes common install paths and also supports setting `AGY_BIN=/path/to/agy`.
 
@@ -93,21 +93,19 @@ This plugin follows the same official-harness architecture used by tools like **
 
 ```bash
 opencode plugin add opencode-antigravity-acp
-opencode service restart
 ```
 
 *(You can also install directly from GitHub via `opencode plugin add github:system1970/opencode-antigravity-acp`.)*
 
 ### Option 2: Clone into OpenCode's Auto-Discovered Plugin Folder
 
-OpenCode v2 automatically discovers local plugins placed under `~/.config/opencode/plugins/` (no build step required — the compiled `dist/gui-experimental.cjs` bundle is included):
+OpenCode v2 automatically discovers local plugins placed under `~/.config/opencode/plugins/`. Desktop loads `gui/plugin.toml` and the TypeScript source directly.
 
 ```bash
 git clone https://github.com/system1970/opencode-antigravity-acp ~/.config/opencode/plugins/opencode-antigravity-acp
-opencode service restart
 ```
 
-After restarting the OpenCode service, press `Ctrl+R` in OpenCode Desktop (if already open) and select any model under **Antigravity (ACP)** in the model picker.
+In Desktop, enable **Antigravity ACP** under **Settings → Extensions → Plugins** and approve `server-rpc` when prompted. Select an **Antigravity (ACP)** model in a session to show the controls.
 
 ---
 
@@ -117,7 +115,7 @@ When an **Antigravity (ACP)** model is active, an **`ACP`** pill appears above t
 
 - **Approval mode:**
   - `Auto` — Approves edits and shell commands automatically.
-  - `Accept edits` — Approves file edits; prompts before shell commands.
+  - `Accept edits` — This local fork also auto-approves command requests in this mode (the default).
   - `Ask` — Prompts before file edits and shell commands.
   - `Plan` — Creates a plan before executing changes.
 - **Tool bridge:**
@@ -183,7 +181,6 @@ Set these in the environment of the process that loads the plugin.
 bun install
 bun run typecheck
 bun test
-bun run build
 ```
 
 ## Contributing & Security
