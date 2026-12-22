@@ -1270,7 +1270,11 @@ export class SessionBridgeManager {
     return this.getState(sessionID)
   }
 
-  async handleInterrupt(sessionID: string, reason = "Cancelled"): Promise<void> {
+  async handleInterrupt(
+    sessionID: string,
+    reason = "Cancelled",
+    completedTools?: ReturnType<typeof extractToolResultsFromPrompt>,
+  ): Promise<void> {
     const s = this.sessions.get(sessionID)
     s?.pendingSteers?.clear()
     if (!s?.activeTurn) return
@@ -1291,9 +1295,10 @@ export class SessionBridgeManager {
           call.abortCleanup?.()
         } catch {}
         call.abortCleanup = undefined
+        const result = completedTools?.get(call.toolCallId)
         call.resolve({
-          content: [{ type: "text", text: reason }],
-          isError: true,
+          content: [{ type: "text", text: result?.text ?? reason }],
+          isError: result?.isError ?? true,
         })
       } else {
         try {
@@ -2632,6 +2637,7 @@ export class SessionBridgeManager {
   private createImmediateTextStream(
     text: string,
     rawFinish: string,
+    priorUsage?: AcpPromptResult["usage"],
   ): ReadableStream<LanguageModelV3StreamPart> {
     // Local harness statuses (cooldown blocks, restarts, missing CLI), not
     // turns that ran through `agy acp`. Tagged with a localStatus marker so
@@ -2656,7 +2662,7 @@ export class SessionBridgeManager {
         controller.enqueue({
           type: "finish",
           finishReason: { unified: "stop", raw: rawFinish },
-          usage: buildUsage(),
+          usage: buildUsage(priorUsage),
           ...localMeta,
         })
         controller.close()
@@ -2806,28 +2812,33 @@ export class SessionBridgeManager {
 
         // A steer can arrive alone or alongside results of a relayed tool call.
         const existingTurn = s.activeTurn
+        let steerBlocks: AcpContentBlock[] | undefined
         if (existingTurn && (existingTurn.awaitingSteer || existingTurn.dispatchedCallIds.size > 0)) {
           const matchedResults = extractToolResultsFromPrompt(
             options.prompt,
             existingTurn.dispatchedCallIds,
           )
-          const resumeSteer = existingTurn.awaitingSteer && existingTurn.steerOffsets?.length &&
-            s.lastModelId === resolveAcpModelTarget(bridge.catalog, modelID, variant).acpModelId
-          if (matchedResults.size > 0 || resumeSteer) {
+          if (existingTurn.steerOffsets?.length && !existingTurn.promptError) {
+            const users = options.prompt.filter((m) => m.role === "user")
+            steerBlocks = existingTurn.steerOffsets.flatMap((offset) => {
+              const user = users.at(-1 - offset)
+              return user ? buildThinAcpPromptBlocks([user]) : []
+            })
+            existingTurn.steerOffsets = undefined
+          }
+          // A matching tool result belongs to the old turn even if the user
+          // selected a different model or effort for the accompanying steer.
+          const hasSteer = Boolean(steerBlocks?.length)
+          const switchTarget =
+            hasSteer &&
+            s.lastModelId !== resolveAcpModelTarget(bridge.catalog, modelID, variant).acpModelId
+          if (!switchTarget && (matchedResults.size > 0 || (existingTurn.awaitingSteer && hasSteer))) {
             const stream = bridge.createBoundStream(s, existingTurn, options.abortSignal, (controller) => {
               existingTurn.awaitingSteer = false
               while (existingTurn.bufferedParts.length > 0) {
                 controller.enqueue(existingTurn.bufferedParts.shift()!)
               }
-              if (existingTurn.steerOffsets?.length && !existingTurn.promptError && !options.abortSignal?.aborted) {
-                const users = options.prompt.filter((m) => m.role === "user")
-                const blocks = existingTurn.steerOffsets.flatMap((offset) => {
-                  const user = users.at(-1 - offset)
-                  return user ? buildThinAcpPromptBlocks([user]) : []
-                })
-                existingTurn.steerOffsets = undefined
-                if (blocks.length) existingTurn.steer?.(blocks)
-              }
+              if (steerBlocks?.length && !options.abortSignal?.aborted) existingTurn.steer?.(steerBlocks)
 
               // Feed OpenCode's tool results back into the waiting HTTP MCP calls
               for (const callId of [...existingTurn.dispatchedCallIds]) {
@@ -2872,8 +2883,7 @@ export class SessionBridgeManager {
             return { stream }
           }
 
-          // Mismatched turn (user interrupted & sent new prompt): tear down stale activeTurn
-          await bridge.handleInterrupt(sessionID, "Superseded by new prompt")
+          await bridge.handleInterrupt(sessionID, "Superseded by new prompt", matchedResults)
         } else if (existingTurn) {
           await bridge.handleInterrupt(sessionID, "Superseded by new prompt")
         }
@@ -3037,6 +3047,7 @@ export class SessionBridgeManager {
 
         // Apply model + thinking level target
         const target = resolveAcpModelTarget(bridge.catalog, modelID, variant)
+        const priorUsage = steerBlocks?.length ? existingTurn?.promptResult?.usage : undefined
         // A resetSession landing during setModel disposes `proc` and clears the
         // session: revalidate BEFORE installing s.activeTurn or calling
         // proc.prompt. If the session moved on, retry setup with the current
@@ -3060,7 +3071,7 @@ export class SessionBridgeManager {
             const message = `Could not select Antigravity model ${target.acpModelId}: ${err instanceof Error ? err.message : String(err)}`
             s.lastError = message
             bridge.notifyChanged(sessionID)
-            return { stream: bridge.createImmediateTextStream(message, "model_selection_failed") }
+            return { stream: bridge.createImmediateTextStream(message, "model_selection_failed", priorUsage) }
           }
         }
         const failure = await applyModelTarget()
@@ -3109,7 +3120,9 @@ export class SessionBridgeManager {
         const handoff = needsHandoff || (hadFreshStart && nonSystemTurnCount > 1)
         const promptBlocks = handoff
           ? buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: 16_000 })
-          : buildThinAcpPromptBlocks(options.prompt)
+          : steerBlocks?.length
+            ? steerBlocks
+            : buildThinAcpPromptBlocks(options.prompt)
 
         const turn: ActiveTurn = {
           bufferedParts: [],
@@ -3119,6 +3132,7 @@ export class SessionBridgeManager {
           pendingMcpCalls: new Map(),
           dispatchedCallIds: new Set(),
           promptSettled: false,
+          promptResult: priorUsage ? { usage: priorUsage } : undefined,
         }
         s.lastContextUsed = undefined
         s.activeTurn = turn
@@ -3151,7 +3165,8 @@ export class SessionBridgeManager {
           pending
             .then((res) => {
               if (bridge.disposed) return
-              bridge.logCache(sessionID, steering ? "steer" : handoff ? "handoff" : "primary", reportedInput(res.usage))
+              const event = steering || steerBlocks?.length ? "steer" : handoff ? "handoff" : "primary"
+              bridge.logCache(sessionID, event, reportedInput(res.usage))
               if (consumedPreambleSessionId !== undefined) {
                 // Fire-and-forget like before: settling has happened, and an
                 // await here would delay turn teardown by storage round-trips.

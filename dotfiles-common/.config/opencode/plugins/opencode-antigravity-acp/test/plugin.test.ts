@@ -1924,6 +1924,59 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
     return fake
   }
 
+  test.each(["model", "effort", "rejected effort"])("a steer with tool results respects changed %s", async (change) => {
+    const held = Promise.withResolvers<any>()
+    const events: string[] = []
+    const proc = makeIdleFakeProc(async (blocks) => {
+      events.push(`prompt:${blocks.map(b => b.text).join(",")}`)
+      if (blocks[0].text === "original") return held.promise
+      return { stopReason: "end_turn", usage: { inputTokens: 5 } }
+    })
+    proc.cancel = async () => {
+      events.push("cancel")
+      held.resolve({ stopReason: "cancelled", usage: { inputTokens: 10 } })
+    }
+    proc.setModel = async (_: string, id: string) => {
+      events.push(id)
+      if (change === "rejected effort" && id.endsWith("-low")) throw new Error("use config")
+    }
+    proc.setConfigOption = async (_: string, key: string) => {
+      if (key === "thought_level") throw new Error("unsupported effort")
+    }
+    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", undefined, { createProc: () => proc })
+    const user = (id: string) => ({ role: "user", id, content: [{ type: "text", text: id }] })
+    const send = async (model: string, variant: string, prompt: any[]) => {
+      bridge.updateContextSnapshot("s", { agent: "build", tools: {}, systemText: "" }, prompt)
+      return (await bridge.createLanguageModel(model).doStream({
+        headers: { "x-opencode-session-id": "s", "x-opencode-variant": variant }, prompt,
+      })).stream
+    }
+    try {
+      const first = await send("gemini-4-neon", "high", [user("original")])
+      const relay = (bridge as any).handleIncomingMcpCall("s", "execute", {}, new AbortController().signal)
+      const { toolCallId, toolName } = (await readAllParts(first)).find(p => p.type === "tool-call")
+      bridge.setSteer("s", "correction", true)
+      bridge.setSteer("s", "more", true)
+      const model = change === "model" ? "gemini-4-argon" : "gemini-4-neon"
+      const output = await readAllParts(await send(model, "low", [
+        user("original"),
+        { role: "tool", content: [{ type: "tool-result", toolCallId, toolName, output: { type: "text", value: "7" } }] },
+        user("correction"), user("more"),
+      ]))
+      expect(await relay).toEqual({ content: [{ type: "text", text: "7" }], isError: false })
+      const rejected = change === "rejected effort"
+      expect(events).toEqual([
+        "gemini-4-neon-high", "prompt:original", "cancel", `${model}-low`,
+        ...(rejected ? [] : ["prompt:correction,more"]),
+      ])
+      expect(output.at(-1).finishReason.raw).toBe(rejected ? "model_selection_failed" : "end_turn")
+      expect(output.at(-1).usage.inputTokens.noCache).toBe(rejected ? 10 : 15)
+      expect(bridge.getState("s").busy).toBe(false)
+    } finally {
+      await bridge.disposeAll()
+    }
+  })
+
   test("finding 1: stale-start retry waits for reset cleanup before reading storage", async () => {
     const events: string[] = []
     const SESSION_ID = "ses-race-barrier"
